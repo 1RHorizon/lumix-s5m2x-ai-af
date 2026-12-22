@@ -34,7 +34,13 @@
 
 ### 对比图表
 
-#### 1. 运动视频逐帧对比（左：原厂解包 PyTorch `@FP 0.03` ｜ 右：自研 V2.14 旗舰 `@FP 0.03`）
+#### 1. 3,018 张主评测柱状图（自研真实 Acuity INT8 vs 原厂解包 PyTorch FP32）
+![3018图真实INT8对比原厂2nd](images/benchmark_int8_vs_stock.svg)
+
+#### 2. 720 张离线场景 A/B 命中率（PyTorch 导出 + 固件解码同口径）
+![CAMTEST 720图离线A/B对比](images/camtest_ab_summary.svg)
+
+#### 3. 运动视频逐帧对比（左：原厂解包 PyTorch `@FP 0.03` ｜ 右：自研 V2.14 旗舰 `@FP 0.03`）
 > 同口径逐帧对比（DanceTrack 验证集原片，2 路 NV12 左上对齐 + 输出 UINT8 量化 + S5M2X V2.7 固件解码）：
 > - **室内暗光快速甩头与遮挡**（`dancetrack0004`，55 帧平均检出：原厂 `Body 1.78 / Head 1.27` vs 自研 **`Body 3.31 / Head 3.09`**）
 >
@@ -44,16 +50,10 @@
 >
 > ![舞台旋转运动对比](images/motion_stage_stock_vs_v214.gif)
 
-#### 2. 16 组典型场景静态照片对比（左：原厂解包 PyTorch `@FP 0.03` ｜ 右：自研 V2.14 `@FP 0.03`）
+#### 4. 16 组典型场景静态照片对比（左：原厂解包 PyTorch `@FP 0.03` ｜ 右：自研 V2.14 `@FP 0.03`）
 > 由上至下分为 4 组：**日常人像/遮挡 (`portrait`)**、**重度虚焦 (`defocus`)**、**极暗夜景 (`dark`)**、**无人负样本 (`neg`)**。
 
 ![原厂2nd与自研V2.14十六场景视觉对比](images/compare_stock_vs_v214.jpg)
-
-#### 3. 3,018 张主评测柱状图（自研真实 Acuity INT8 vs 原厂解包 PyTorch FP32）
-![3018图真实INT8对比原厂2nd](images/benchmark_int8_vs_stock.svg)
-
-#### 4. 720 张离线场景 A/B 命中率（PyTorch 导出 + 固件解码同口径）
-![CAMTEST 720图离线A/B对比](images/camtest_ab_summary.svg)
 
 ---
 

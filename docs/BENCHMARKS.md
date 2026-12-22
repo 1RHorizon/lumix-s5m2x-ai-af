@@ -46,19 +46,7 @@
 
 ---
 
-## 2.5 运动视频逐帧对比（DanceTrack 验证集，PyTorch + 固件解码同口径 `@FP 0.03`）
-
-- 室内暗光大幅动作与遮挡（`dancetrack0004`，55 帧均值：原厂 `Body 1.78 / Head 1.27` vs 自研 `Body 3.31 / Head 3.09`）：
-
-![室内舞蹈运动对比](../images/motion_studio_stock_vs_v214.gif)
-
-- 舞台暗光远景旋转（`dancetrack0030`，55 帧均值：原厂 `Body 0.36 / Head 0.00` vs 自研 `Body 4.05 / Head 1.45`）：
-
-![舞台旋转运动对比](../images/motion_stage_stock_vs_v214.gif)
-
----
-
-## 2.6 离线 CAMTEST 720 图场景 A/B 对照（PyTorch 导出 + 固件解码同口径）
+## 2.5 离线 CAMTEST 720 图场景 A/B 对照（PyTorch 导出 + 固件解码同口径）
 
 在 720 张独立分组场景集（`portrait` 250 / `crowd` 250 / `defocus` 80 / `dark` 80 / `neg` 60）上，原厂（解包 PyTorch）与我方 V2.14（PyTorch 导出）在相同固件解码与输出 UINT8 量化口径下逐图对比：
 
@@ -69,9 +57,25 @@
 | **#1 旗舰 `v214_stock@0.03`** | **`236 / 250` (94.4%)** | **`75 / 80` (93.8%)** | **`65 / 98` (66.3%)** | **`59 / 60` (1 FP)** |
 | **#2 高敏 `v214_stock@0.10`** | **`241 / 250` (96.4%)** | **`77 / 80` (96.3%)** | **`70 / 98` (71.4%)** | `59 / 60` (3 FP) |
 
-![原厂2nd与自研V2.14十六场景视觉对比](../images/compare_stock_vs_v214.jpg)
-
 ![CAMTEST 720图离线A/B对比](../images/camtest_ab_summary.svg)
+
+---
+
+## 2.6 运动视频与静态场景视觉对比（PyTorch + 固件解码同口径 `@FP 0.03`）
+
+### 运动视频逐帧对比（DanceTrack 验证集）
+
+- 室内暗光大幅动作与遮挡（`dancetrack0004`，55 帧均值：原厂 `Body 1.78 / Head 1.27` vs 自研 `Body 3.31 / Head 3.09`）：
+
+![室内舞蹈运动对比](../images/motion_studio_stock_vs_v214.gif)
+
+- 舞台暗光远景旋转（`dancetrack0030`，55 帧均值：原厂 `Body 0.36 / Head 0.00` vs 自研 `Body 4.05 / Head 1.45`）：
+
+![舞台旋转运动对比](../images/motion_stage_stock_vs_v214.gif)
+
+### 16 组典型场景静态照片对比
+
+![原厂2nd与自研V2.14十六场景视觉对比](../images/compare_stock_vs_v214.jpg)
 
 ---
 
