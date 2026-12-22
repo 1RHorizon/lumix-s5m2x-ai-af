@@ -31,7 +31,7 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helve
 <rect x="644" y="69" width="11" height="11" rx="2" fill="#818cf8"/>
 <text x="660" y="78" class="leg">V2.14 (v1.0.0)</text>
 <rect x="779" y="69" width="11" height="11" rx="2" fill="#38bdf8"/>
-<text x="795" y="78" class="leg">V2.16-rot14 (v1.1.0, NEW)</text>
+<text x="795" y="78" class="leg">V2.16-rot14 (v1.2.0, NEW)</text>
 <rect x="82.2" y="136.8" width="25" height="219.2" rx="3" fill="#64748b"/>
 <text x="94.8" y="132.8" text-anchor="middle" class="val">84%</text>
 <rect x="110.2" y="104.8" width="25" height="251.2" rx="3" fill="#818cf8"/>

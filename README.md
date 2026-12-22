@@ -47,8 +47,12 @@
 #### 3. 720 张离线场景 A/B 命中率（PyTorch 导出 + 固件解码同口径 `@FP 0.03`）
 ![CAMTEST 720图离线A/B对比](images/camtest_ab_summary.svg)
 
-#### 4. 运动视频逐帧对比（左：原厂解包 PyTorch `@FP 0.03` ｜ 右：自研 V2.16-rot14 `@FP 0.03`）
-> 同口径逐帧对比（DanceTrack 验证集原片，2 路 NV12 左上对齐 + 输出 UINT8 量化 + S5M2X V2.7 固件解码）：
+#### 4. LUMIX S5M2X 实拍原片 & 运动视频逐帧对比
+> **① LUMIX S5M2X 实拍 6K30p 原片（`P1085919.MOV`，720 帧 / 24s）**：左为**原厂 `51_hm_d_nw_2nd` 出厂态**，右为**自研 `V2.16-rot14 v1.2.0` #1 旗舰**（2 路 NV12 + 精确固件解码同帧对比）。在 **90° 大幅度弯腰低头、背影快速奔跑与大光圈重度虚化背景人群**下，实现全片 **`100.0%` 人体锁定 / `99.3%` 人头锁定**，帧均检出由 `Body 1.62 / Head 1.50` 跃升至 **`Body 2.66 / Head 1.90`**（同步稳锁虚化背景目标），最长连续丢头与闪断次数双双减半（`8f → 4f`、`4 → 2`）（完整 24 秒 30fps 高清对比视频：[P1085919_AB_Stock_vs_V216_v120.mp4](https://github.com/1RHorizon/lumix-s5m2x-ai-af/releases/download/v1.2.0/P1085919_AB_Stock_vs_V216_v120.mp4)）：
+>
+> ![S5M2X实拍6K原片对比](images/real_s5m2x_P1085919_stock_vs_v216.gif)
+>
+> **② DanceTrack 公开运动验证集同口径逐帧对比**（左：原厂解包 PyTorch `@FP 0.03` ｜ 右：自研 `V2.16-rot14` `@FP 0.03`）：
 > - **室内暗光快速甩头与遮挡**（`dancetrack0004`，55 帧平均检出：原厂 `Body 0.24 / Head 0.15` vs 自研 **`Body 4.11 / Head 1.95`**）
 >
 > ![室内舞蹈运动对比](images/motion_studio_stock_vs_v216.gif)
@@ -218,6 +222,7 @@ lumix-s5m2x-ai-af/
     ├── benchmark_int8_vs_stock.svg
     ├── benchmark_rotation_vs_stock.svg
     ├── camtest_ab_summary.svg
+    ├── real_s5m2x_P1085919_stock_vs_v216.gif
     ├── motion_studio_stock_vs_v216.gif
     ├── motion_stage_stock_vs_v216.gif
     ├── compare_stock_vs_v216.jpg
