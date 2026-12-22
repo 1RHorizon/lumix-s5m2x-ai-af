@@ -33,7 +33,7 @@
 3. 本机导出的 5 区 EEPROM 备份（其中 `S5M2XF.TXT` 用于打包）；
 4. 从本仓库 Releases 下载并通过校验的 `.nb` 文件：
    ```bash
-   python tools/verify_vpmn.py work/v216_stock_rot14_ma_fp003_nofold_timvx_0x10014.nb
+   python tools/verify_vpmn.py work/v216_stock_rot14_normal_fp003_nofold_timvx_0x10014.nb
    ```
    确认输出包含 `PASS`，且 `version=0x00010014`、`hw_target=0x84`、`feat_db=0x23`、`SH=3`、`empty=0`。
 
@@ -69,21 +69,21 @@ python tools/pack_full_upd.py build \
   --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0280 \
   --out work/S5M2X_full_0280_probe_policy1.upd
 
-# 2) 旗舰模型包（V2.16-rot14，hm_d_nw_2nd，pool=762 KB 已真机实测 PASS，ver 0x0300 -> S5M2XV30.BIN）
-python tools/pack_full_upd.py build \
-  --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0300 \
-  --slot hm_d_nw_2nd \
-  --nb work/v216_stock_rot14_ma_fp003_nofold_timvx_0x10014.nb \
-  --allow-over-pool \
-  --out work/S5M2X_full_0300_2nd_v216_fp003.upd
-
-# 3) 高灵敏度备选（V2.16-rot14 高敏档，可选，ver 0x0310 -> S5M2XV31.BIN）
+# 2) 旗舰模型包（V2.16-rot14 normal v1.2.0，hm_d_nw_2nd，pool=762 KB，ver 0x0310 -> S5M2XV31.BIN）
 python tools/pack_full_upd.py build \
   --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0310 \
   --slot hm_d_nw_2nd \
-  --nb work/v216_stock_rot14_ma_cal_nofold_timvx_0x10014.nb \
+  --nb work/v216_stock_rot14_normal_fp003_nofold_timvx_0x10014.nb \
   --allow-over-pool \
-  --out work/S5M2X_full_0310_2nd_v216_cal.upd
+  --out work/S5M2X_full_0310_2nd_v216_normal_fp003.upd
+
+# 3) 高灵敏度备选（V2.16-rot14 normal 高敏档 v1.2.0，可选，ver 0x0320 -> S5M2XV32.BIN）
+python tools/pack_full_upd.py build \
+  --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0320 \
+  --slot hm_d_nw_2nd \
+  --nb work/v216_stock_rot14_normal_cal_nofold_timvx_0x10014.nb \
+  --allow-over-pool \
+  --out work/S5M2X_full_0320_2nd_v216_normal_cal.upd
 
 # 4) 保守小 pool 备选（可选，pool=615 KB < stock，无需 --allow-over-pool，ver 0x0320 -> S5M2XV32.BIN）
 python tools/pack_full_upd.py build \
@@ -106,7 +106,7 @@ python tools/pack_full_upd.py build \
 任何时候都可以用下面命令独立复查生成的包（验证 58 条记录 diff、CRC32、解密回环与 VPMN 容器）：
 
 ```bash
-python tools/pack_full_upd.py check work/S5M2X_full_0300_2nd_v216_fp003.upd --pkg "$PKG"
+python tools/pack_full_upd.py check work/S5M2X_full_0310_2nd_v216_normal_fp003.upd --pkg "$PKG"
 ```
 
 ---
