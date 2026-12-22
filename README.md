@@ -1,7 +1,8 @@
 # LUMIX DC-S5M2X 自定义 AI 人像识别模型（`hm_d_nw_2nd`）
 
 > 面向 **Panasonic LUMIX DC-S5M2X (`MC8223X`, V2.7 `0x0274`)** 的自研重训 VIP-NPU 人像（人体 + 人头）检测模型、全量 Acuity INT8 评测数据与安全刷写打包工具链。  
-> **状态：已完成真机端到端实刷与实拍验证（实机 `Ver. 3.0` 运行中，A 档 1/2s 暗光半按稳锁人头，`pool=762 KB` NPU 零报错）。**
+> **状态：已完成真机端到端实刷与实拍验证（实机 `Ver. 3.0` 运行中，A 档 1/2s 暗光半按稳锁人头，`pool=762 KB` NPU 零报错）。**  
+> **特别鸣谢**：本项目基于 **[doubleloves/lumix-s5m2x-research](https://github.com/doubleloves/lumix-s5m2x-research)**（**B站：醒目不醒目**）的开源逆向研究成果，详见文末[特别鸣谢](#五特别鸣谢与许可)。
 
 ---
 
@@ -25,6 +26,19 @@ S5M2X 的主体识别由机身内嵌的 VeriSilicon VIP Lite NPU 运行 7 个独
 
 > 核心提升（以日常主力 **#1 旗舰** 在更低误检 `FP=0.021` 下对比原厂 `FP=0.028`）：  
 > **人头召回 +14.8%**（`0.431 → 0.579`）、**重度虚焦近翻倍**（`0.296 → 0.557`）、**运动模糊 +22.1%**（`0.257 → 0.478`）、**极暗光提升近 6 倍**（`0.097 → 0.578`）。
+
+### 实测对比图一览
+
+#### 1. 3,018 张全量真实 Acuity INT8 柱状图对比
+![3018图真实INT8对比原厂2nd](images/benchmark_int8_vs_stock.svg)
+
+#### 2. 720 张离线 CAMTEST A/B 命中率对比（人像 / 重度虚焦 / 极暗夜景 / 难负样本）
+![CAMTEST 720图离线A/B对比](images/camtest_ab_summary.svg)
+
+#### 3. 16 组典型场景同阈值（`@FP 0.03`）逐图视觉对比（左：原厂 2nd ｜ 右：自研 V2.14）
+> 从上到下依次为：**日常人像/遮挡 (`portrait`)**、**重度大光圈虚焦 (`defocus`，原厂 4 组全 0 检出，V2.14 全部稳框)**、**极暗夜景 (`dark`，原厂全 0 检出，V2.14 稳起框)**、**难负样本 (`neg`，原厂将狗误检为人像，V2.14 零误检)**。
+
+![原厂2nd与自研V2.14十六场景视觉对比](images/compare_stock_vs_v214.jpg)
 
 ---
 
@@ -118,16 +132,32 @@ lumix-s5m2x-ai-af/
 │   ├── audit/fw_sim.py             # 固件逐指令口径离线仿真器
 │   ├── audit/eval_sweep.py         # 多档 HardNeg FP/img 评测脚本
 │   └── compiler/                   # ONNX 导出、TIM-VX 0x00010014 NV12 桥接与编译脚本
-└── docs/
-    ├── FLASHING-GUIDE.md           # 详细刷机、回滚与菜单报错排查手册
-    ├── BENCHMARKS.md               # 3,018 图全量 INT8 评测详情与选型建议
-    └── NPU-DECODE-CONTRACT.md      # S5M2X V2.7 VIP-NPU 解码契约反汇编实证
+├── docs/
+│   ├── FLASHING-GUIDE.md           # 详细刷机、回滚与菜单报错排查手册
+│   ├── BENCHMARKS.md               # 3,018 图全量 INT8 评测详情与选型建议
+│   └── NPU-DECODE-CONTRACT.md      # S5M2X V2.7 VIP-NPU 解码契约反汇编实证
+└── images/                         # 评测对比图与 16 场景视觉 A/B 图
+    ├── benchmark_int8_vs_stock.svg
+    ├── camtest_ab_summary.svg
+    └── compare_stock_vs_v214.jpg
 ```
 
 ---
 
-## 五、致谢与许可
+## 五、特别鸣谢与许可
 
-- **底层固件格式与逆向研究致谢**：本项目使用的 UPD 容器格式（`upd_format.py`）、5 轮 AES 实现（`lumix_aes5.py`）与 `policy=1` 机制基于开源逆向研究项目 `lumix-s5m2x-research`（MIT / CC BY-NC 4.0），特此致谢。
+### 特别鸣谢（Special Thanks）
+
+衷心感谢 **[doubleloves/lumix-s5m2x-research](https://github.com/doubleloves/lumix-s5m2x-research)** 的原作者（**B站：[醒目不醒目](https://search.bilibili.com/upuser?keyword=%E9%86%92%E7%9B%AE%E4%B8%8D%E9%86%92%E7%9B%AE)**）！
+
+本项目能够从模型训练最终走向 S5M2X 真机实刷，完全建立在原作者极具开拓性的开源底层逆向研究之上，包括但不限于：
+- LUMIX UPD v3 固件容器解析与重建工具（[upd_format.py](tools/upd_format.py)，MIT）；
+- 5 轮 AES-128-CBC 加解密实现与盲扫取钥方法（[lumix_aes5.py](tools/lumix_aes5.py)，MIT）；
+- `eep_fix+0x1801A`（`policy=1`）跳过外层 ECDSA 验签机制、固件分区风险分级与 VPMN NBG 容器格式逆向分析。
+
+没有原作者无私公开的详尽文档与工具链，就不可能有本项目的落地。强烈推荐关注并 Star 原作者仓库：https://github.com/doubleloves/lumix-s5m2x-research ！
+
+### 许可协议与免责声明
+
 - **许可协议**：详见 [LICENSE](LICENSE)——**代码 MIT**，**模型权重（`.nb`/`.pt`）与文档 CC BY-NC 4.0（仅供个人非商业学习与自用研究，禁止任何商业售卖）**。
 - **免责声明**：本仓库不包含任何松下官方固件二进制、密钥或私密备份。刷写相机存在不可逆风险，请严格按 [docs/FLASHING-GUIDE.md](docs/FLASHING-GUIDE.md) 做好 EEPROM 双备份并在满电状态下操作，一切风险由使用者自行承担。
