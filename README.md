@@ -34,13 +34,23 @@
 
 ### 对比图表
 
-#### 1. 3,018 张主评测柱状图（自研真实 Acuity INT8 vs 原厂解包 PyTorch FP32）
+#### 1. 运动视频逐帧对比（左：原厂解包 PyTorch `@FP 0.03` ｜ 右：自研 V2.14 旗舰 `@FP 0.03`）
+> 同口径逐帧对比（DanceTrack 验证集原片，2 路 NV12 左上对齐 + 输出 UINT8 量化 + S5M2X V2.7 固件解码）：
+> - **室内暗光快速甩头与遮挡**（`dancetrack0004`，55 帧平均检出：原厂 `Body 1.78 / Head 1.27` vs 自研 **`Body 3.31 / Head 3.09`**）
+>
+> ![室内舞蹈运动对比](images/motion_studio_stock_vs_v214.gif)
+>
+> - **舞台紫光远景旋转**（`dancetrack0030`，55 帧平均检出：原厂 `Body 0.36 / Head 0.00` vs 自研 **`Body 4.05 / Head 1.45`**）
+>
+> ![舞台旋转运动对比](images/motion_stage_stock_vs_v214.gif)
+
+#### 2. 3,018 张主评测柱状图（自研真实 Acuity INT8 vs 原厂解包 PyTorch FP32）
 ![3018图真实INT8对比原厂2nd](images/benchmark_int8_vs_stock.svg)
 
-#### 2. 720 张离线场景 A/B 命中率（PyTorch 导出 + 固件解码同口径）
+#### 3. 720 张离线场景 A/B 命中率（PyTorch 导出 + 固件解码同口径）
 ![CAMTEST 720图离线A/B对比](images/camtest_ab_summary.svg)
 
-#### 3. 16 组典型场景同阈值（`@FP 0.03`）视觉对比（左：原厂解包 PyTorch ｜ 右：自研 V2.14）
+#### 4. 16 组典型场景同阈值（`@FP 0.03`）视觉对比（左：原厂解包 PyTorch ｜ 右：自研 V2.14）
 > 由上至下分为 4 组：**日常人像/遮挡 (`portrait`)**、**重度虚焦 (`defocus`)**、**极暗夜景 (`dark`)**、**无人负样本 (`neg`)**。
 
 ![原厂2nd与自研V2.14十六场景视觉对比](images/compare_stock_vs_v214.jpg)
@@ -139,7 +149,9 @@ lumix-s5m2x-ai-af/
 │   ├── FLASHING-GUIDE.md           # 详细刷机、回滚与常见报错排查手册
 │   ├── BENCHMARKS.md               # 3,018 图真实 INT8 & 720 图 A/B 完整数据说明
 │   └── NPU-DECODE-CONTRACT.md      # S5M2X V2.7 NPU 解码契约反汇编实证
-└── images/                         # 评测对比图与 16 场景视觉 A/B 图
+└── images/                         # 评测对比图、运动对比 GIF 与 16 场景视觉 A/B 图
+    ├── motion_studio_stock_vs_v214.gif
+    ├── motion_stage_stock_vs_v214.gif
     ├── benchmark_int8_vs_stock.svg
     ├── camtest_ab_summary.svg
     └── compare_stock_vs_v214.jpg

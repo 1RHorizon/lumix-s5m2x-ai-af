@@ -63,6 +63,18 @@
 
 ---
 
+## 2.6 运动视频逐帧对比（DanceTrack 验证集，PyTorch + 固件解码同口径 `@FP 0.03`）
+
+- 室内暗光大幅动作与遮挡（`dancetrack0004`，55 帧均值：原厂 `Body 1.78 / Head 1.27` vs 自研 `Body 3.31 / Head 3.09`）：
+
+![室内舞蹈运动对比](../images/motion_studio_stock_vs_v214.gif)
+
+- 舞台暗光远景旋转（`dancetrack0030`，55 帧均值：原厂 `Body 0.36 / Head 0.00` vs 自研 `Body 4.05 / Head 1.45`）：
+
+![舞台旋转运动对比](../images/motion_stage_stock_vs_v214.gif)
+
+---
+
 ## 3. 模型规格与 SHA-256 校验表
 
 | 模型 | 体积（槽上限 `1,441,792 B`） | `pool.size` | `obj_shift` (`c`) | SHA-256 |
