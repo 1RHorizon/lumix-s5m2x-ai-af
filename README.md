@@ -3,7 +3,7 @@
 > 适用机身：**Panasonic LUMIX DC-S5M2X (`MC8223X`, V2.7 `0x0274`)**  
 > 本项目使用 **NVIDIA RTX 5090 (32 GB)** 从头训练并量化编译 S5M2X `hm_d_nw_2nd` 人体 + 人头检测模型，重点提升**大光圈重度虚焦、夜景暗光、运动模糊及遮挡/侧脸**场景下的检出率。  
 > **真机验证**：已完成 S5M2X V2.7 实刷验证（`Ver. 3.0` 运行中，A 档 `1/2s` 暗光半按快门稳定锁人头，`pool=762 KB` NPU 无报错）。  
-> **特别鸣谢**：底层固件格式与刷写机制基于 **[doubleloves/lumix-s5m2x-research](https://github.com/doubleloves/lumix-s5m2x-research)**（**B站：醒目不醒目**），详见[特别鸣谢](#五特别鸣谢与许可)。
+> **特别鸣谢**：底层固件格式与刷写机制基于 **[doubleloves/lumix-s5m2x-research](https://github.com/doubleloves/lumix-s5m2x-research)**（**B站：醒目不醒目**），详见[特别鸣谢](#六特别鸣谢与许可)。
 
 ---
 
@@ -71,7 +71,29 @@
 
 ---
 
-## 三、刷写步骤（S5M2X V2.7）
+## 三、S5M2X 固件内置 AI 模型与后续规划
+
+Panasonic LUMIX DC-S5M2X V2.7 固件在 VeriSilicon VIP-NPU 上共内置 **7 个独立主体检测模型槽位**（`50_hm_d_nw_1st` 至 `56_hm_d_nw_7th`）。这 7 个槽位共用相同的容器版本（`VPMN 0x00010014`）、输入格式（2 路 NV12：`320×256` Y + `320×128` UV）及定长 Flash 槽位（`0x160000` / `1,441,792 B`），仅类别数与权重不同。
+
+当前已完成并真机验证人物槽位（`hm_d_nw_2nd`），**后续会继续对其余槽位进行数据构建、训练与适配**（打包工具 [tools/pack_full_upd.py](tools/pack_full_upd.py) 已原生支持 `--slot hm_d_nw_1st..7th`）：
+
+| 槽位 | 固件组件名 | 固件内部模型名 | 输出张量（类别数） | 原厂 `pool.size` | 对应主体 / 用途 | 当前进度 |
+|---|---|---|---|---:|---|---|
+| 1st | `50_hm_d_nw_1st` | `nanodetanimal4class_uint8_NCHW` | `[9, 1680, 1]`（4 类） | `677,376 B` | **动物（Animal）** | 计划中 |
+| **2nd** | **`51_hm_d_nw_2nd`** | **`nanodethuman2classprecision_uint8_NCHW`** | **`[7, 1680, 1]`（2 类）** | **`677,376 B`** | **人物（Human：人体 + 人头）** | **✅ 已发布（v1.0.0，真机实刷）** |
+| 3rd | `52_hm_d_nw_3rd` | `nanodetABeye_uint8_NCHW` | `[7, 1680, 1]`（2 类） | `677,376 B` | **眼/脸检测（Eye/Face，`ABeye`）** | 计划中 |
+| 4th | `53_hm_d_nw_4th` | `nanodettrain_uint8_NCHW` | `[8, 1680, 1]`（3 类） | `815,488 B` | **汽车（Car）** | 计划中 |
+| 5th | `54_hm_d_nw_5th` | `nanodettrain_uint8_NCHW` | `[7, 1680, 1]`（2 类） | `677,376 B` | **摩托车（Motorcycle）** | 计划中 |
+| 6th | `55_hm_d_nw_6th` | `nanodettrain_uint8_NCHW` | `[7, 1680, 1]`（2 类） | `677,376 B` | **火车（Train）** | 计划中 |
+| 7th | `56_hm_d_nw_7th` | `nanodettrain_uint8_NCHW` | `[7, 1680, 1]`（2 类） | `677,376 B` | **飞机（Airplane）** | 计划中 |
+
+> 说明：
+> 1. 4th–7th 的固件内部名称同为 `nanodettrain_uint8_NCHW`（松下 V2.2 载具模型的统一工程名），实际分别对应汽车、摩托车、火车、飞机四个主体识别槽位；其中各槽位的具体细类索引映射会在对应模型训练前结合固件反汇编逐一核验（详见 [docs/NPU-DECODE-CONTRACT.md](docs/NPU-DECODE-CONTRACT.md)）。
+> 2. 除上述 7 个 VIP-NPU 主体检测模型外，S5M2X 固件内另有一套运行在 CEVA DSP 上的精细人脸/瞳孔检测栈（`34_hm_c_ddr` / `35_hm_d_ddr`），因缺乏公开编译器，暂不在本项目的模型重训范围内。
+
+---
+
+## 四、刷写步骤（S5M2X V2.7）
 
 > ⚠️ **注意**：本仓库不提供松下官方固件、成品 `.upd` 刷机包或 AES 密钥。用户需使用自己的官方 `S5m2XV27.bin`、本机导出的 `S5M2XF.TXT` 及自行提取的 AES 密钥，在本地通过 [tools/pack_full_upd.py](tools/pack_full_upd.py) 生成刷机包。  
 > 完整流程与常见报错排查见 **[docs/FLASHING-GUIDE.md](docs/FLASHING-GUIDE.md)**。
@@ -122,7 +144,7 @@
 
 ---
 
-## 四、仓库结构
+## 五、仓库结构
 
 ```text
 lumix-s5m2x-ai-af/
@@ -159,7 +181,7 @@ lumix-s5m2x-ai-af/
 
 ---
 
-## 五、特别鸣谢与许可
+## 六、特别鸣谢与许可
 
 ### 特别鸣谢（Special Thanks）
 
