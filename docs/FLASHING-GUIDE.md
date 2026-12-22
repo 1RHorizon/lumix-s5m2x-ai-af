@@ -85,19 +85,12 @@ python tools/pack_full_upd.py build \
   --allow-over-pool \
   --out work/S5M2X_full_0320_2nd_v216_normal_cal.upd
 
-# 4) 保守小 pool 备选（可选，pool=615 KB < stock，无需 --allow-over-pool，ver 0x0320 -> S5M2XV32.BIN）
-python tools/pack_full_upd.py build \
-  --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0320 \
-  --slot hm_d_nw_2nd \
-  --nb work/v213_c96_fwqat_ma_cal_timvx_0x10014.nb \
-  --out work/S5M2X_full_0320_2nd_v213_c96_cal.upd
-
-# 5) 原厂模型回滚包（保留 policy=1，方便以后继续换模型，ver 0x0390 -> S5M2XV39.BIN）
+# 4) 原厂模型回滚包（保留 policy=1，方便以后继续换模型，ver 0x0390 -> S5M2XV39.BIN）
 python tools/pack_full_upd.py build \
   --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0390 \
   --out work/S5M2X_full_0390_rollback_stock_policy1.upd
 
-# 6) 100% 恢复出厂包（原厂模型 + policy=0，ver 0x0400 -> S5M2XV40.BIN）
+# 5) 100% 恢复出厂包（原厂模型 + policy=0，ver 0x0400 -> S5M2XV40.BIN）
 python tools/pack_full_upd.py build \
   --pkg "$PKG" --eep-fix-txt "$EEP" --policy 0 --version 0x0400 \
   --out work/S5M2X_full_0400_rollback_factory_policy0.upd
