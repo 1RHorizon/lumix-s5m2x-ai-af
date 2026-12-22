@@ -1,0 +1,42 @@
+# Working directories & outputs (never commit firmware, keys, EEPROM, or weights)
+work/
+release_assets/
+out/
+runs/
+dist/
+build/
+
+# Firmware / UPD / NBG / Model binaries (distribute weights via GitHub Releases only)
+*.upd
+*.bin
+*.BIN
+*.nb
+*.pt
+*.pth
+*.onnx
+*.quantize
+*.data
+*.zip
+*.tar
+*.gz
+
+# Camera EEPROM dumps & secrets
+*S5M2X*.TXT
+*S5M2X*.txt
+*eeprom*
+*EEPROM*
+*aes_key*
+*secret*
+*.key
+.env
+
+# Python / OS / IDE
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+.idea/
+.vscode/
+*.log

@@ -1,0 +1,64 @@
+Licensing
+=========
+
+This repository contains two kinds of material, licensed separately.
+
+1. Code and Scripts (MIT License)
+---------------------------------
+All source code and scripts under `tools/` and `ai_model/` (excluding dataset
+license notes and model weights) are licensed under the MIT License:
+
+    MIT License
+
+    Copyright (c) 2026 1RHorizon (lumix-s5m2x-ai-af contributors)
+    Portions under tools/lumix_aes5.py and tools/upd_format.py:
+    Copyright (c) 2026 the LUMIX S5M2X research contributors
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+2. Model Weights (.nb / .pt) and Documentation (CC BY-NC 4.0)
+-------------------------------------------------------------
+All pre-trained/compiled AI model weights published in GitHub Releases
+(`*.nb`, `*.pt`, `*.onnx`) and all documentation (`README*.md`, `docs/`) are
+licensed under the Creative Commons Attribution-NonCommercial 4.0 International
+License (CC BY-NC 4.0):
+
+    https://creativecommons.org/licenses/by-nc/4.0/legalcode
+
+You are free to use, share, and adapt the weights and documentation for personal,
+non-commercial purposes with proper attribution. Commercial redistribution or
+paid flashing services using these weights are NOT permitted (consistent with the
+non-commercial research licenses of upstream training datasets such as
+CrowdHuman, WIDER FACE, DarkFace, and ExLPose; see `ai_model/datasets/LICENSES.md`).
+
+3. What This Repository Does NOT Contain
+----------------------------------------
+* NO Panasonic firmware binaries, NO official `.upd` / `.bin` update packages,
+  NO extracted Panasonic firmware components, and NO AES keys.
+* NO camera-specific private data (serial numbers, EEPROM dumps, calibration).
+* NO proprietary NPU SDK binaries (VeriSilicon Acuity / TIM-VX prebuilt blobs).
+* NO redistributed third-party dataset images.
+
+4. Disclaimer / No Warranty
+---------------------------
+This project is independent research for personally owned hardware. It is
+provided "AS IS", without warranty of any kind. Modifying camera EEPROM or
+flashing custom firmware packages carries inherent risk and can permanently
+damage (brick) your camera if interrupted or misconfigured. You assume full
+responsibility for your own device and for complying with applicable laws.

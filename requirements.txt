@@ -1,0 +1,8 @@
+# Minimal dependency for packing & verifying UPD/NBG files (tools/*.py)
+numpy>=1.24
+
+# Optional dependencies (only needed if you retrain/evaluate models under ai_model/):
+# torch>=2.2
+# torchvision>=0.17
+# opencv-python>=4.8
+# onnx>=1.15
