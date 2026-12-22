@@ -12,8 +12,8 @@ text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helve
 .leg { fill: #e2e8f0; font-size: 11px; }
 </style></defs>
 <rect width="960" height="390" rx="12" fill="#0f172a"/>
-<text x="480.0" y="32" text-anchor="middle" class="title">Offline CAMTEST A/B Suite (720 Images): Stock 2nd vs V2.14</text>
-<text x="480.0" y="52" text-anchor="middle" class="sub">Side-by-side comparison across Portrait, Heavy Bokeh Defocus, Dark Night, and No-Person Negatives</text>
+<text x="480.0" y="32" text-anchor="middle" class="title">Offline CAMTEST A/B (720 Images, PyTorch + Firmware Decode): Stock 2nd vs V2.14 (RTX 5090)</text>
+<text x="480.0" y="52" text-anchor="middle" class="sub">Unpacked Stock 2nd (PyTorch) vs V2.14 (PyTorch) under identical S5M2X V2.7 firmware decode &amp; UINT8 output quant</text>
 <rect x="75" y="95" width="840" height="225" rx="8" fill="#1e293b"/>
 <rect x="210" y="66" width="12" height="12" rx="2.5" fill="#64748b"/>
 <text x="228" y="76" class="leg">Stock 2nd (@FP 0.03)</text>
