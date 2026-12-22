@@ -44,16 +44,16 @@
 >
 > ![舞台旋转运动对比](images/motion_stage_stock_vs_v214.gif)
 
-#### 2. 3,018 张主评测柱状图（自研真实 Acuity INT8 vs 原厂解包 PyTorch FP32）
-![3018图真实INT8对比原厂2nd](images/benchmark_int8_vs_stock.svg)
-
-#### 3. 720 张离线场景 A/B 命中率（PyTorch 导出 + 固件解码同口径）
-![CAMTEST 720图离线A/B对比](images/camtest_ab_summary.svg)
-
-#### 4. 16 组典型场景同阈值（`@FP 0.03`）视觉对比（左：原厂解包 PyTorch ｜ 右：自研 V2.14）
+#### 2. 16 组典型场景静态照片对比（左：原厂解包 PyTorch `@FP 0.03` ｜ 右：自研 V2.14 `@FP 0.03`）
 > 由上至下分为 4 组：**日常人像/遮挡 (`portrait`)**、**重度虚焦 (`defocus`)**、**极暗夜景 (`dark`)**、**无人负样本 (`neg`)**。
 
 ![原厂2nd与自研V2.14十六场景视觉对比](images/compare_stock_vs_v214.jpg)
+
+#### 3. 3,018 张主评测柱状图（自研真实 Acuity INT8 vs 原厂解包 PyTorch FP32）
+![3018图真实INT8对比原厂2nd](images/benchmark_int8_vs_stock.svg)
+
+#### 4. 720 张离线场景 A/B 命中率（PyTorch 导出 + 固件解码同口径）
+![CAMTEST 720图离线A/B对比](images/camtest_ab_summary.svg)
 
 ---
 
