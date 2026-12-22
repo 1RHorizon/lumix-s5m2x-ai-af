@@ -69,21 +69,21 @@ python tools/pack_full_upd.py build \
   --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0280 \
   --out work/S5M2X_full_0280_probe_policy1.upd
 
-# 2) 旗舰模型包（V2.16-rot14 normal v1.2.0，hm_d_nw_2nd，pool=762 KB，ver 0x0310 -> S5M2XV31.BIN）
+# 2) 推荐主力模型包（V2.16-rot14 normal_cal v1.2.0，hm_d_nw_2nd，pool=762 KB，ver 0x0310 -> S5M2XV31.BIN）
 python tools/pack_full_upd.py build \
   --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0310 \
   --slot hm_d_nw_2nd \
-  --nb work/v216_stock_rot14_normal_fp003_nofold_timvx_0x10014.nb \
+  --nb work/v216_stock_rot14_normal_cal_nofold_timvx_0x10014.nb \
   --allow-over-pool \
-  --out work/S5M2X_full_0310_2nd_v216_normal_fp003.upd
+  --out work/S5M2X_full_0310_2nd_v216_normal_cal.upd
 
-# 3) 高灵敏度备选（V2.16-rot14 normal 高敏档 v1.2.0，可选，ver 0x0320 -> S5M2XV32.BIN）
+# 3) 低误检保守备选（V2.16-rot14 normal_fp003 v1.2.0，可选，ver 0x0320 -> S5M2XV32.BIN）
 python tools/pack_full_upd.py build \
   --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0320 \
   --slot hm_d_nw_2nd \
-  --nb work/v216_stock_rot14_normal_cal_nofold_timvx_0x10014.nb \
+  --nb work/v216_stock_rot14_normal_fp003_nofold_timvx_0x10014.nb \
   --allow-over-pool \
-  --out work/S5M2X_full_0320_2nd_v216_normal_cal.upd
+  --out work/S5M2X_full_0320_2nd_v216_normal_fp003.upd
 
 # 4) 原厂模型回滚包（保留 policy=1，方便以后继续换模型，ver 0x0390 -> S5M2XV39.BIN）
 python tools/pack_full_upd.py build \
@@ -99,7 +99,7 @@ python tools/pack_full_upd.py build \
 任何时候都可以用下面命令独立复查生成的包（验证 58 条记录 diff、CRC32、解密回环与 VPMN 容器）：
 
 ```bash
-python tools/pack_full_upd.py check work/S5M2X_full_0310_2nd_v216_normal_fp003.upd --pkg "$PKG"
+python tools/pack_full_upd.py check work/S5M2X_full_0310_2nd_v216_normal_cal.upd --pkg "$PKG"
 ```
 
 ---
@@ -117,7 +117,7 @@ python tools/pack_full_upd.py check work/S5M2X_full_0310_2nd_v216_normal_fp003.u
    - 插回卡槽 1，直接走 **`MENU → 设置 → 版本显示 → 固件更新`**（无需重进服务模式），等待进度条走完自动重启即完成刷写。
 4. **关于版本号显示与量化验证**：
    - **菜单版本显示不变属正常**：`MENU → 版本显示` 读取的是 `compress_pr` 代码中的硬编码版本（本项目保持 `compress_pr` 原厂不动），刷完后仍显示 `Ver. 2.7`（S5M2X）或 `Ver. 3.7`（S5M2）；但 `pack_full_upd.py` 会把 `--version` 同步写入 `eep_fix +0x181E2/+0x181E4`，用 `ROM BACKUP` 导出 F 区即可看到该版本戳已更新。
-   - **量化验证模型生效（10 秒实机拍屏测试卡）**：在电脑或手机全屏打开 **[images/verify_on_camera.jpg](../images/verify_on_camera.jpg)**，机身开启 `[检测被摄体] = 人物`，对准整张测试卡或逐格放大（1–4 格分别为 `+45° 斜拍`、`-45° 斜拍`、`重度虚焦`、`极暗夜景`）：**原厂 `51_hm_d_nw_2nd` 在整张与单格下均为 `0/4` 不出框，刷入自研 `V2.16` / `V2.14` 后均为 `4/4` 稳出人头白框**。也可刷回原厂模型包做同屏 A/B 对比。
+   - **关于实机验证（拍屏不准，以真实拍摄为准）**：相机对着发光显示器/手机拍屏会引入屏幕背光抬灰、环境反光、摩尔纹与频闪，导致暗光与斜拍目标严重失真（原图仿真 `0.85` 的暗光目标拍屏后对比度塌陷甚至归零），且清晰正脸会触发机内另一套 CEVA DSP 人脸栈干扰判断。**验证效果请以真实环境拍摄真人为主**（弱光环境、大光圈故意失焦、真人背影/后脑勺、低头/侧身移动等场景，开启 `AF-C` + `[检测被摄体]=人物` 观察四角括号头/体框跟框能力）。
    - 确认正常后即可删除 SD 卡根目录的刷机文件。
 
 ---
