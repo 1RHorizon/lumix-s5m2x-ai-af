@@ -1,22 +1,23 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""pack_full_upd.py -- Build and strictly audit 58-component full LUMIX UPD packages for S5M2X V2.7.
+"""pack_full_upd.py -- Build and strictly audit 58-component full LUMIX UPD packages for S5M2X V2.7 / S5M2 V3.7.
 
 Why full 58-component packages:
-  Real-camera testing and disassembly (docs/458 E3, docs/456) confirmed that the S5M2X
-  menu updater (`MENU -> Setup -> Version Disp. -> Firmware Update`) requires a full
-  58-component UPD (179,207,168 B) and rejects n=1 partial packages with
-  "未找到固件更新文件".
+  Real-camera testing and disassembly confirmed that the S5M2X / S5M2 menu updater
+  (`MENU -> Setup -> Version Disp. -> Firmware Update`) requires a full 58-component
+  UPD (179,207,168 B) and rejects n=1 partial packages with "未找到固件更新文件".
 
 Safety boundaries (hard-enforced):
-  * Allowlist ONLY `eep_fix` (from the camera's own S5M2XF.TXT backup + explicit policy 0|1)
-    and optionally ONE NPU slot (`hm_d_nw_1st`..`hm_d_nw_7th`).
+  * Allowlist ONLY `eep_fix` (from the camera's own F-region EEPROM dump + explicit policy 0|1
+    and optional version stamp sync at +0x181E2/+0x181E4) and optionally ONE NPU slot
+    (`hm_d_nw_1st`..`hm_d_nw_7th`).
   * All remaining 56-57 components (including loader1, program, compress_pr, eep_adj,
-    kizu_data, vkizu_data, usbcharge) are copied BIT-FOR-BIT VERBATIM from official
-    S5m2XV27.bin (ciphertext + IV + logical + SHA-256 untouched).
+    kizu_data, vkizu_data, usbcharge) are copied BIT-FOR-BIT VERBATIM from the official
+    template UPD (S5m2XV27.bin or S5m2_V37.bin: ciphertext + IV + logical + SHA-256 untouched).
   * Verifies the AES key against official `eep_fix` and `hm_d_nw_2nd` BEFORE encrypting.
-  * Verifies user's S5M2XF.TXT differs from official V2.7 `eep_fix` ONLY at known safe
-    offsets (`+0x1C042` model case 'm'->'M', and optional `+0x1801A` policy word).
+  * Verifies user's F-region dump differs from official `eep_fix` ONLY at known safe
+    offsets (`+0x1C042` model case 'm'->'M', `+0x1801A` policy word, `+0x181E2..+0x181E5`
+    eep_fix version stamp).
   * Enforces exact 179,207,168 B output, 58 records, high-12-bit version bump, outer CRC32,
     VPMN pre/post checks, decrypt round-trip byte equality, and 58-record diff audit.
   * Never hardcodes, logs, or prints the AES key (pass via LUMIX_AES_KEY, --key-hex, or --key-file).
@@ -41,8 +42,14 @@ EXPECTED_FULL_RECORDS = 58
 EXPECTED_FULL_SIZE = 179_207_168
 EEP_FIX_SIZE = 0x20000       # 131,072 B (4096 rows x 16 u16 LE words)
 POLICY_OFFSET = 0x1801A      # Hc00 Ld (word 0xC00D -> byte 0x1801A), u16 LE: 0 or 1
-MODEL_CASE_OFFSET = 0x1C042  # "S5m2X" (0x6D) in official static vs "S5M2X" (0x4D) on real camera
-SAFE_EEP_FIX_DIFF_OFFSETS = frozenset((MODEL_CASE_OFFSET, POLICY_OFFSET, POLICY_OFFSET + 1))
+VERSION_STAMP_OFFSET = 0x181E2  # 2x u16 LE eep_fix version stamp (synced to --version as EEPROM write receipt)
+MODEL_CASE_OFFSET = 0x1C042  # "S5m2X"/"S5m2" (0x6D) in official static vs "S5M2X"/"S5M2" (0x4D) on real camera
+SAFE_EEP_FIX_DIFF_OFFSETS = frozenset((
+    MODEL_CASE_OFFSET,
+    POLICY_OFFSET, POLICY_OFFSET + 1,
+    VERSION_STAMP_OFFSET, VERSION_STAMP_OFFSET + 1,
+    VERSION_STAMP_OFFSET + 2, VERSION_STAMP_OFFSET + 3,
+))
 
 _ROW_RE = re.compile(r"^H([0-9a-fA-F]{3})\s+(.+)$")
 
@@ -76,8 +83,8 @@ def parse_eep_fix_txt(txt_path):
     return bytes(buf)
 
 
-def build_user_eep_fix(tpl_eep_fix_pt, eep_fix_txt_path, policy):
-    """Build 131,072 B eep_fix from camera's S5M2XF.TXT with strict diff guardrails."""
+def build_user_eep_fix(tpl_eep_fix_pt, eep_fix_txt_path, policy, version=None):
+    """Build 131,072 B eep_fix from camera's F-region TXT dump with strict diff guardrails."""
     if len(tpl_eep_fix_pt) != EEP_FIX_SIZE:
         raise ValueError(f"official eep_fix size {len(tpl_eep_fix_pt)} != {EEP_FIX_SIZE}")
     if policy not in (0, 1):
@@ -89,12 +96,15 @@ def build_user_eep_fix(tpl_eep_fix_pt, eep_fix_txt_path, policy):
     if unexpected:
         preview = ", ".join(f"+0x{o:05X}" for o in unexpected[:8])
         raise SystemExit(
-            f"REFUSED: user S5M2XF.TXT differs from official V2.7 eep_fix at {len(unexpected)} "
+            f"REFUSED: user eep_fix TXT differs from official template eep_fix at {len(unexpected)} "
             f"unexpected offset(s): {preview}"
         )
 
     out = bytearray(user_raw)
     struct.pack_into("<H", out, POLICY_OFFSET, policy)
+    if version is not None:
+        v = int(version) & 0xFFFF
+        struct.pack_into("<HH", out, VERSION_STAMP_OFFSET, v, v)
     final_bytes = bytes(out)
 
     final_diffs = [
@@ -162,7 +172,7 @@ def audit_full_upd(
     utype = struct.unpack_from("<I", pkg_bytes, 0x20)[0]
     crc_mode = struct.unpack_from("<I", pkg_bytes, 0x2C)[0]
     enc_mode = struct.unpack_from("<I", pkg_bytes, 0x34)[0]
-    hdr_ok = hdr_copy_ok and utype == 0x00010004 and crc_mode == 3 and enc_mode == 3 and u.model == ppu.EXPECTED_MODEL
+    hdr_ok = hdr_copy_ok and utype == 0x00010004 and crc_mode == 3 and enc_mode == 3 and u.model in ppu.EXPECTED_MODELS
     checks.append((
         "头部副本 @0x2A0 与关键字段",
         hdr_ok,
@@ -273,7 +283,7 @@ def cmd_build(args):
     tpl = upd_format.Upd(tpl_bytes)
     if len(tpl_bytes) != EXPECTED_FULL_SIZE or len(tpl.records) != EXPECTED_FULL_RECORDS:
         raise SystemExit(
-            f"REFUSED: template {args.pkg} is not official 58-rec S5M2X V2.7 "
+            f"REFUSED: template {args.pkg} is not an official 58-rec S5M2X V2.7 / S5M2 V3.7 UPD "
             f"(size={len(tpl_bytes)}, recs={len(tpl.records)})"
         )
 
@@ -294,12 +304,12 @@ def cmd_build(args):
     key = ppu.resolve_key(args.key_hex, args.key_file, required=True)
     _verify_key_against_template(tpl, key)
 
-    # 1. Build verified eep_fix from user's real S5M2XF.TXT + policy
+    # 1. Build verified eep_fix from user's real F-region TXT dump + policy + version stamp
     eep_rec = ppu.find_record(tpl, "eep_fix")
     tpl_eep_pt = tpl.plaintext(eep_rec, key, aes=lumix_aes5)
-    user_eep_pt, eep_diffs = build_user_eep_fix(tpl_eep_pt, args.eep_fix_txt, args.policy)
+    user_eep_pt, eep_diffs = build_user_eep_fix(tpl_eep_pt, args.eep_fix_txt, args.policy, version=ver)
     diff_summary = ", ".join(f"+0x{o:05X}:0x{a:02X}->0x{b:02X}" for o, a, b in eep_diffs)
-    print(f"eep_fix prepared (policy={args.policy}): {len(eep_diffs)} byte(s) vs official V2.7 [{diff_summary}]")
+    print(f"eep_fix prepared (policy={args.policy}, stamp={ppu.fmt_version(ver)}): {len(eep_diffs)} byte(s) vs template [{diff_summary}]")
 
     overrides = {"eep_fix": user_eep_pt}
 
@@ -410,8 +420,8 @@ def build_parser():
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     pb = sub.add_parser("build", help="Build a 58-component full UPD (user eep_fix + optional NPU model)")
-    pb.add_argument("--pkg", required=True, help="Official S5m2XV27.bin")
-    pb.add_argument("--eep-fix-txt", required=True, help="Camera's own S5M2XF.TXT EEPROM dump")
+    pb.add_argument("--pkg", required=True, help="Official template UPD (S5m2XV27.bin or S5m2_V37.bin)")
+    pb.add_argument("--eep-fix-txt", required=True, help="Camera's own F-region EEPROM dump (S5M2XF.TXT / S5M2F.TXT)")
     pb.add_argument("--policy", type=int, choices=(0, 1), default=1, help="Target policy at eep_fix+0x1801A (1=keep custom flashable, 0=factory)")
     pb.add_argument("--version", required=True, help="Target version with bumped high-12-bit (e.g. 0x0280, 0x0290, 0x0300)")
     pb.add_argument("--slot", default=None, choices=ppu.SAFE_MODEL_SLOTS, help="Optional single NPU slot to replace")
@@ -425,9 +435,9 @@ def build_parser():
     pb.add_argument("--allow-0x1000e", action="store_true")
     pb.set_defaults(func=cmd_build)
 
-    pc = sub.add_parser("check", help="Audit an existing 58-component full UPD against official S5m2XV27.bin")
+    pc = sub.add_parser("check", help="Audit an existing 58-component full UPD against official template UPD")
     pc.add_argument("upd", help="Path to full .upd/.bin")
-    pc.add_argument("--pkg", required=True, help="Official S5m2XV27.bin")
+    pc.add_argument("--pkg", required=True, help="Official template UPD (S5m2XV27.bin or S5m2_V37.bin)")
     pc.add_argument("--key-hex", default=None)
     pc.add_argument("--key-file", default=None)
     pc.set_defaults(func=cmd_check)

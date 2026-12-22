@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""pack_partial_upd.py -- Build and audit n=1 partial LUMIX UPD packages for S5M2X V2.7.
+"""pack_partial_upd.py -- Build and audit n=1 partial LUMIX UPD packages for S5M2X V2.7 / S5M2 V3.7.
 
 Safety boundaries (hard-enforced):
   * Allowlist-only single-component (n=1) partial UPD packages:
@@ -31,6 +31,7 @@ SLOT_SIZE = 0x160000          # 1,441,792 B fixed NPU slot size
 STOCK_2ND_POOL = 677_376      # stock 2nd/5th pool.size soft limit
 MIN_SLOT_MARGIN = 20 * 1024   # rule (a): >= 20 KB margin
 EXPECTED_MODEL = "MC8223X"
+EXPECTED_MODELS = ("MC8223", "MC8223X")
 
 SAFE_PROBE_SLOTS = ("lens_hist", "history")
 SAFE_MODEL_SLOTS = (
@@ -287,7 +288,7 @@ def check_upd(pkg_bytes, key=None, base_version=None, check_vpmn=True):
     utype = struct.unpack_from("<I", pkg_bytes, 0x20)[0]
     crc_mode = struct.unpack_from("<I", pkg_bytes, 0x2C)[0]
     enc_mode = struct.unpack_from("<I", pkg_bytes, 0x34)[0]
-    hdr_fields_ok = hdr_copy_ok and utype == 0x00010004 and crc_mode == 3 and enc_mode == 3 and u.model == EXPECTED_MODEL
+    hdr_fields_ok = hdr_copy_ok and utype == 0x00010004 and crc_mode == 3 and enc_mode == 3 and u.model in EXPECTED_MODELS
     checks.append((
         "头部副本 @0x2A0 == header[0:0x40] 且关键头字段正常",
         hdr_fields_ok,
