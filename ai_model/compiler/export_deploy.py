@@ -97,6 +97,8 @@ def main():
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--key", default="model")
     ap.add_argument("--obj-shift", type=float, required=True, help="c* from fw_sim.py for this checkpoint")
+    ap.add_argument("--obj-scale", type=float, default=1.0, help="logit temperature scale alpha on obj_pred (v1.3.0 uses 2.0)")
+    ap.add_argument("--obj-pivot", type=float, default=-1.7346, help="logit pivot for obj_scale (sigmoid(-1.7346)=0.15)")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--data-dir", default=os.path.expanduser("~/lumix-acuity/datasets/unified"))
     ap.add_argument("--extra-jsonl", default="eval_extra_v2_2_cached.jsonl")
@@ -129,10 +131,20 @@ def main():
             e = float((m(x) - y0).abs().max())
             print(f"fold-shuffle (stage2/3/4 last unit): max abs diff vs unfolded {e:.2e}", flush=True)
             assert e < 1e-4, e
-        to_firmware(m, float(contract["grid_off"]), a.obj_shift)
+        if a.obj_scale != 1.0:
+            b_add = (1.0 - a.obj_scale) * a.obj_pivot + a.obj_shift
+            for h in (m.head8, m.head16, m.head32):
+                h.obj_pred.weight.mul_(a.obj_scale)
+                h.obj_pred.bias.mul_(a.obj_scale).add_(b_add)
+            to_firmware(m, float(contract["grid_off"]), 0.0)
+        else:
+            to_firmware(m, float(contract["grid_off"]), a.obj_shift)
         y = m(x)
     gx, gy, _, _, st = T.build_anchors(torch.device("cpu"))
-    ref = Firmware(gx, gy, st, grid_add=float(contract["grid_off"])).export(raw, a.obj_shift)
+    raw_ref = raw.clone()
+    if a.obj_scale != 1.0:
+        raw_ref[..., 4] = a.obj_scale * (raw_ref[..., 4] - a.obj_pivot) + a.obj_pivot
+    ref = Firmware(gx, gy, st, grid_add=float(contract["grid_off"])).export(raw_ref, a.obj_shift)
     err = float((y - ref).abs().max())
     print(f"contract {contract} | obj shift {a.obj_shift} | folded graph vs fw_sim export: max abs diff {err:.2e}", flush=True)
     assert err < (1e-3 if a.cle else 1e-4), err
@@ -153,7 +165,7 @@ def main():
     with torch.no_grad():
         np.save(os.path.join(a.out_dir, "ref_inputs.npy"), xr.numpy())
         np.save(os.path.join(a.out_dir, "ref_outputs.npy"), m(xr).numpy())
-    json.dump({"ckpt": os.path.abspath(a.ckpt), "key": a.key, "contract": contract, "obj_shift": a.obj_shift, "cle": a.cle, "fold_shuffle": a.fold_shuffle, "arch": ck.get("arch", {}),
+    json.dump({"ckpt": os.path.abspath(a.ckpt), "key": a.key, "contract": contract, "obj_shift": a.obj_shift, "obj_scale": a.obj_scale, "obj_pivot": a.obj_pivot, "cle": a.cle, "fold_shuffle": a.fold_shuffle, "arch": ck.get("arch", {}),
                "calib": len(lines), "fold_max_abs_diff": err}, open(os.path.join(a.out_dir, "export_meta.json"), "w"), indent=1)
     print(f"wrote {onnx_path} ({os.path.getsize(onnx_path):,} B), {len(lines)} calibration PNGs, dataset.txt, ref_*.npy", flush=True)
 

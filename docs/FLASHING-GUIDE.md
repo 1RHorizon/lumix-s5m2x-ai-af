@@ -69,21 +69,21 @@ python tools/pack_full_upd.py build \
   --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0280 \
   --out work/S5M2X_full_0280_probe_policy1.upd
 
-# 2) 推荐主力模型包（V2.16-rot14 normal_cal v1.2.0，hm_d_nw_2nd，pool=762 KB，ver 0x0310 -> S5M2XV31.BIN）
-python tools/pack_full_upd.py build \
-  --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0310 \
-  --slot hm_d_nw_2nd \
-  --nb work/v216_stock_rot14_normal_cal_nofold_timvx_0x10014.nb \
-  --allow-over-pool \
-  --out work/S5M2X_full_0310_2nd_v216_normal_cal.upd
-
-# 3) 低误检保守备选（V2.16-rot14 normal_fp003 v1.2.0，可选，ver 0x0320 -> S5M2XV32.BIN）
+# 2) 推荐主力模型包（V2.16-rot14 Sharp20 fp008 v1.3.0，hm_d_nw_2nd，pool=762 KB，ver 0x0320 -> S5M2XV32.BIN）
 python tools/pack_full_upd.py build \
   --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0320 \
   --slot hm_d_nw_2nd \
-  --nb work/v216_stock_rot14_normal_fp003_nofold_timvx_0x10014.nb \
+  --nb work/v216_rot14_sharp20_normal_fp008_timvx_0x10014.nb \
   --allow-over-pool \
-  --out work/S5M2X_full_0320_2nd_v216_normal_fp003.upd
+  --out work/S5M2X_full_0320_2nd_v216_sharp20_fp008.upd
+
+# 3) 超低误检备选（V2.16-rot14 Sharp20 fp003 v1.3.0，可选，ver 0x0330 -> S5M2XV33.BIN）
+python tools/pack_full_upd.py build \
+  --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0330 \
+  --slot hm_d_nw_2nd \
+  --nb work/v216_rot14_sharp20_normal_fp003_timvx_0x10014.nb \
+  --allow-over-pool \
+  --out work/S5M2X_full_0330_2nd_v216_sharp20_fp003.upd
 
 # 4) 原厂模型回滚包（保留 policy=1，方便以后继续换模型，ver 0x0390 -> S5M2XV39.BIN）
 python tools/pack_full_upd.py build \
@@ -99,7 +99,7 @@ python tools/pack_full_upd.py build \
 任何时候都可以用下面命令独立复查生成的包（验证 58 条记录 diff、CRC32、解密回环与 VPMN 容器）：
 
 ```bash
-python tools/pack_full_upd.py check work/S5M2X_full_0310_2nd_v216_normal_cal.upd --pkg "$PKG"
+python tools/pack_full_upd.py check work/S5M2X_full_0320_2nd_v216_sharp20_fp008.upd --pkg "$PKG"
 ```
 
 ---
