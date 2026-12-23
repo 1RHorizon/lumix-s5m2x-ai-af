@@ -14,6 +14,9 @@
 set -euo pipefail
 D=$(cd "$1" && pwd); NAME=${2:-$(basename "$D")}
 L=${LUMIX_ROOT:-$HOME/lumix-acuity}; HERE=$(cd "$(dirname "$0")" && pwd)
+VERIFY=$HERE/verify_vpmn.py
+if [ ! -f "$VERIFY" ]; then VERIFY=$HERE/../../tools/verify_vpmn.py; fi
+if [ ! -f "$VERIFY" ]; then echo "verify_vpmn.py not found beside build_nbg.sh or in the repository tools directory" >&2; exit 1; fi
 A=$L/acuity5211; P=$A/pegasus; TV=$L/timvx/TIM-VX; VC=$L/vcmdtools_10014; PY=$L/.venv/bin/python
 cd "$D"
 N=$(grep -c . dataset.txt)
@@ -28,7 +31,7 @@ N=$(grep -c . dataset.txt)
   sed -e "s#path: dataset.txt#path: dataset_ref.txt#" meta_nv12.yml > meta_nv12_ref.yml
   # --iterations: the default (1) calibrates on a single image
   $P quantize --model deploy.json --model-data deploy.data --with-input-meta meta_nv12.yml --quantizer asymmetric_affine \
-      --qtype uint8 --rebuild --iterations "$N" > quant.log 2>&1
+      --qtype uint8 --algorithm normal --rebuild --iterations "$N" > quant.log 2>&1
   rm -rf inf_q
   $P inference --model deploy.json --model-data deploy.data --model-quantize deploy.quantize --dtype quantized \
       --with-input-meta meta_nv12_ref.yml --iterations 8 --output-dir inf_q > inf_q.log 2>&1
@@ -37,7 +40,7 @@ N=$(grep -c . dataset.txt)
   $P export ovxlib --model deploy.json --model-data deploy.data --model-quantize deploy.quantize --with-input-meta meta_nv12.yml \
       --dtype quantized --optimize VIPNANODI_PID0X84 --viv-sdk $A/vcmdtools --pack-nbg-unify --output-path exp/v2 > export.log 2>&1
 )
-grep -h "Error(" import.log quant.log export.log | sed 's/\x1b\[[0-9;]*m//g'
+sed -n '/Error(/p' import.log quant.log export.log | sed 's/\x1b\[[0-9;]*m//g'
 cp "$HERE/dump_nv12_10014.c" exp/
 gcc -O1 -o exp/dump_nv12_10014 exp/dump_nv12_10014.c exp/vnn_v2.c exp/vnn_pre_process.c exp/vnn_post_process.c -Iexp \
     -I$TV/src/tim/vx/internal/include -I$TV/prebuilt-sdk/x86_64_linux/include -I$VC/include/ovxlib \
@@ -53,7 +56,7 @@ rm -rf nb && mkdir nb
 cp nb/network_binary.nb "${NAME}_timvx_0x10014.nb"
 cp exp_nbg_unify/network_binary.nb "${NAME}_acuity_0x1000e.nb"
 for f in "${NAME}_timvx_0x10014.nb" "${NAME}_acuity_0x1000e.nb"; do
-  $PY "$HERE/verify_vpmn.py" "$f" | grep -E "Report|version|hw_target|counts|memory|input\[|output\[|PASS|FAIL"
+  "$PY" "$VERIFY" "$f" | grep -E "Report|version|hw_target|counts|memory|input\[|output\[|PASS|FAIL"
 done
 echo "SIGMOID ops in graph: $(grep -o '"SIGMOID"' nb/graph.json | wc -l)"
 $PY - <<'PY'

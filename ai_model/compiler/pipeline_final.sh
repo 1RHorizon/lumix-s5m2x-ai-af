@@ -44,29 +44,37 @@ EXPECTED_SHA256=${EXPECTED_SHA256:-}
 SKIP_EVAL=${SKIP_EVAL:-0}
 
 cd "$L/deploy"
+if [[ ! "$NAME" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]]; then
+  echo "Invalid build name: $NAME" >&2
+  exit 2
+fi
+if [[ -e "$NAME.pipeline.log" || -L "$NAME.pipeline.log" ]] || ! mkdir -- "$NAME"; then
+  echo "Choose a fresh build name. Cannot reserve output directory and log: $NAME" >&2
+  exit 1
+fi
+set -C
 exec > "$NAME.pipeline.log" 2>&1
+set +C
 
 echo "== config: name=$NAME ckpt=$CK key=$KEY obj_shift=$C obj_scale=$OBJ_SCALE obj_pivot=$OBJ_PIVOT cle=$CLE fold_shuffle=$FOLD_SHUFFLE calib=$CALIB"
 
 NB="$NAME/${NAME}_timvx_0x10014.nb"
-if [ ! -f "$NB" ]; then
-  EXPORT_ARGS=(
-    --ckpt "$CK"
-    --key "$KEY"
-    --obj-shift "$C"
-    --obj-scale "$OBJ_SCALE"
-    --obj-pivot "$OBJ_PIVOT"
-    --calib "$CALIB"
-    --out-dir "$NAME"
-  )
-  [ "$CLE" = "1" ] && EXPORT_ARGS+=(--cle)
-  [ "$FOLD_SHUFFLE" = "0" ] && EXPORT_ARGS+=(--no-fold-shuffle)
+EXPORT_ARGS=(
+  --ckpt "$CK"
+  --key "$KEY"
+  --obj-shift "$C"
+  --obj-scale "$OBJ_SCALE"
+  --obj-pivot "$OBJ_PIVOT"
+  --calib "$CALIB"
+  --out-dir "$NAME"
+)
+[ "$CLE" = "1" ] && EXPORT_ARGS+=(--cle)
+[ "$FOLD_SHUFFLE" = "0" ] && EXPORT_ARGS+=(--no-fold-shuffle)
 
-  echo "== export $(date +%T): $PY -u export_deploy.py ${EXPORT_ARGS[*]}"
-  "$PY" -u export_deploy.py "${EXPORT_ARGS[@]}"
-  echo "== build $(date +%T): bash build_nbg.sh $NAME $NAME"
-  bash build_nbg.sh "$NAME" "$NAME"
-fi
+echo "== export $(date +%T): $PY -u export_deploy.py ${EXPORT_ARGS[*]}"
+"$PY" -u export_deploy.py "${EXPORT_ARGS[@]}"
+echo "== build $(date +%T): bash build_nbg.sh $NAME $NAME"
+bash build_nbg.sh "$NAME" "$NAME"
 
 ACTUAL_SHA256=$(sha256sum "$NB" | awk '{print $1}')
 echo "== sha256: $ACTUAL_SHA256  $NB"
@@ -80,10 +88,10 @@ fi
 
 if [ "$SKIP_EVAL" != "1" ]; then
   echo "== int8 $(date +%T)"
-  RESUME=1 bash int8_eval.sh "$NAME" v21/eval_in 250 > "$NAME/int8_eval.log" 2>&1 || { tail -5 "$NAME/int8_eval.log"; exit 1; }
+  RESUME=0 bash int8_eval.sh "$NAME" v21/eval_in 250 > "$NAME/int8_eval.log" 2>&1 || { tail -5 "$NAME/int8_eval.log"; exit 1; }
   echo "== fw_sim $(date +%T)"
   "$PY" -u fw_sim.py --ckpt "$CK" --key "$KEY" --device cuda --fp-extra 0.05,0.2 \
-    --int8-dir "$NAME/inf_eval" --int8-c "$C" \
+    --int8-dir "$NAME/inf_eval" --int8-c "$C" --obj-scale "$OBJ_SCALE" --obj-pivot "$OBJ_PIVOT" \
     --out "$NAME/fw_sim_int8.json" > "$NAME/fw_sim_int8.log" 2>&1
   grep -E "recalibration|variant|deploy\)|INT8|C at|@HardNeg" "$NAME/fw_sim_int8.log" || true
 fi

@@ -330,6 +330,42 @@ class Sim:
         return lo
 
 
+def int8_export_args(directory, shift=None, scale=None, pivot=None):
+    """Tie the float reference to the exporter, including older shift-only packages."""
+    path = os.path.join(os.path.dirname(os.path.abspath(directory)), "export_meta.json")
+    meta = {}
+    if os.path.isfile(path):
+        with open(path) as f:
+            meta = json.load(f)
+
+    def resolve(name, value, default=None):
+        if name in meta:
+            recorded = float(meta[name])
+            if value is not None and not np.isclose(value, recorded, rtol=0, atol=1e-7):
+                raise ValueError(f"{name}={value} conflicts with {path} ({recorded})")
+            value = recorded
+        if value is None:
+            value = default
+        if value is None or not np.isfinite(value):
+            raise ValueError(f"finite {name} required via export metadata or CLI")
+        return float(value)
+
+    if scale is None and "obj_scale" not in meta:
+        print("Legacy export: assuming obj_scale=1. For Sharp20 pass --obj-scale 2 --obj-pivot -1.7346.", flush=True)
+    scale = resolve("obj_scale", scale, 1.0)
+    if scale <= 0:
+        raise ValueError("obj_scale must be positive")
+    return resolve("obj_shift", shift), scale, resolve("obj_pivot", pivot, -1.7346)
+
+
+def int8_reference(fw, raw, shift, scale, pivot):
+    """Only channel 4 is sharpened. Keep the unmodified logits for NPZ and calibration."""
+    if scale != 1.0:
+        raw = raw.clone()
+        raw[..., 4] = scale * (raw[..., 4] - pivot) + pivot
+    return fw.export(raw, shift)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", required=True)
@@ -342,6 +378,8 @@ def main():
     ap.add_argument("--dump-inputs", default="", help="write the eval inputs as PNG + dataset.txt (Acuity INT8 full-eval)")
     ap.add_argument("--int8-dir", default="", help="pegasus quantized inference over --dump-inputs (iter_<i>_*_1680_7.tensor)")
     ap.add_argument("--int8-c", type=float, default=None, help="obj shift baked into that INT8 model (export_meta.json)")
+    ap.add_argument("--obj-scale", type=float, help="INT8 float reference scale (Sharp20: 2)")
+    ap.add_argument("--obj-pivot", type=float, help="INT8 float reference pivot (Sharp20: -1.7346)")
     ap.add_argument("--fp-extra", default="", help="extra HardNeg FP/img budgets to calibrate + score next to FP_TIERS, e.g. 0.05,0.2")
     ap.add_argument("--coco-jsonl", default="", help="V2.4 COCO eval (COCO-Body/Head + HN-COCO) -> extra sets and C2 rows")
     ap.add_argument("--exlpose-dir", default="", help="dir with eval_exlpose_{test,ocn}_cached.jsonl + cache_480/: real-camera low light")
@@ -352,6 +390,13 @@ def main():
     ap.add_argument("--from-raw", default="", help="reuse the raw head outputs of such an npz instead of running the model; only sets the "
                     "npz lacks (e.g. --exlpose-dir) are inferred and appended, the saved image order is kept")
     a = ap.parse_args()
+    if a.int8_dir:
+        try:
+            a.int8_c, a.obj_scale, a.obj_pivot = int8_export_args(a.int8_dir, a.int8_c, a.obj_scale, a.obj_pivot)
+        except (ValueError, TypeError) as exc:
+            ap.error(str(exc))
+    elif a.obj_scale is not None or a.obj_pivot is not None:
+        ap.error("--obj-scale and --obj-pivot apply to the --int8-dir comparison")
     assert not (a.from_raw and a.dump_inputs), "--dump-inputs needs the full inference pass"
     if a.dump_inputs:
         os.makedirs(a.dump_inputs, exist_ok=True)
@@ -423,7 +468,6 @@ def main():
         print(f"wrote {len(dumped)} PNGs + dataset.txt to {a.dump_inputs}", flush=True)
     yq = None
     if a.int8_dir:
-        assert a.int8_c is not None, "--int8-dir needs --int8-c"
         fs = {int(os.path.basename(f).split("_")[1]): f for f in glob.glob(os.path.join(a.int8_dir, "iter_*_1680_7.tensor"))}
         assert sorted(fs) == list(range(len(raw))), f"{len(fs)} INT8 outputs for {len(raw)} images"
         yq = torch.from_numpy(np.stack([np.fromfile(fs[i], dtype=np.float32, sep=" ").reshape(1680, 7) for i in range(len(raw))]))
@@ -466,14 +510,18 @@ def main():
               f"HN-COCO alone {sim.neg_fp(c2, sim.hncoco_idx):.3f}, {len(sim.hncoco_idx)} images)", flush=True)
         R["C2 calibrated quant (HN+HN-COCO)"] = run(c2, True)
     if yq is not None:  # Acuity INT8 graph (dequantized output = the uint8 grid) vs our output-only quant at the same c
-        R[f"C at INT8 c={a.int8_c:.3f}"] = run(a.int8_c, True)
+        reference = int8_reference(fw, raw, a.int8_c, a.obj_scale, a.obj_pivot)
+        R[f"C at INT8 c={a.int8_c:.3f}"] = run(a.int8_c, True, y=reference)
         R["E Acuity INT8 (deploy)"] = run(a.int8_c, False, y=yq)
-        d = (yq - fw.export(raw, a.int8_c)).abs()
-        print("Acuity INT8 vs float export |diff| mean per ch:", np.round(d.mean((0, 1)).numpy(), 4).tolist(), flush=True)
+        d = (yq - reference).abs()
+        d_int8 = d.mean((0, 1)).tolist()
+        del d, reference
+        print("Acuity INT8 vs float export |diff| mean per ch:", np.round(d_int8, 4).tolist(), flush=True)
 
         # INT8 operating point: shift the INT8 obj in logit space by delta (≈ rebuilding with obj bias c + delta; the
         # bias add is exact in the int32 accumulator, only the output re-quantization is ignored) to put HardNeg FP/img
         # back at 0.10 -> suggested export c for the rebuild.
+        # Diagnostic delta in the deployed logit space. Rebuild to validate the actual grid.
         def int8_shift(dl):
             y = yq.clone()
             o = y[..., 4]
@@ -489,7 +537,7 @@ def main():
                 mid = 0.5 * (lo + hi)
                 lo, hi = (lo, mid) if hn_fp_q(mid) > 0.10 else (mid, hi)
             R[f"E' INT8 obj {lo:+.3f} (approx; rebuild c={a.int8_c + lo:.4f})"] = run(a.int8_c + lo, False, y=int8_shift(lo))
-            print(f"INT8 recalibration: delta {lo:+.4f} -> rebuild with --obj-shift {a.int8_c + lo:.6f}", flush=True)
+            print(f"Approximate deployed logit delta {lo:+.4f}, verify by rebuilding at c={a.int8_c + lo:.6f}", flush=True)
 
     # reference: eval_sweep protocol (our decode, per-class NMS 0.5, no cap) at HardNeg FP/img = 0.10, topleft
     with torch.no_grad():
@@ -509,6 +557,9 @@ def main():
     R["D reference op-point (NMS 0.5, no cap)"] = ref
 
     out = {"ckpt": a.ckpt, "c_star": c_star, "stock_scale_zp": STOCK, "results": R}
+    if yq is not None:
+        out["int8_reference"] = {"obj_shift": a.int8_c, "obj_scale": a.obj_scale, "obj_pivot": a.obj_pivot,
+                                 "mean_abs_error_by_channel": d_int8}
     if c2 is not None:
         out["c2"] = c2
     json.dump(out, open(a.out, "w"), indent=1)

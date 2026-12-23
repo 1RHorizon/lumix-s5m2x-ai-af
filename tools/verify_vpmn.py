@@ -1,8 +1,9 @@
 import struct
 import sys
+from pathlib import Path
 
 def parse_vpmn(path):
-    data = open(path, "rb").read()
+    data = Path(path).read_bytes()
     size = len(data)
     magic = data[0:4]
     version, hw_target = struct.unpack_from("<II", data, 4)
@@ -23,12 +24,29 @@ def parse_vpmn(path):
         secs[name] = (off, sz)
 
     print(f"=== VPMN Report: {path} ({size:,} B / slot limit 1,441,792 B) ===")
-    print(f"magic      : {magic!r}")
-    print(f"version    : 0x{version:08X}  (camera max: 0x00010014 -> {'PASS' if version <= 0x00010014 else 'FAIL'})")
-    print(f"hw_target  : 0x{hw_target:02X}        (camera req: 0x84       -> {'PASS' if hw_target == 0x84 else 'FAIL'})")
+    valid_magic = magic == b"VPMN"
+    valid_version = version <= 0x00010014
+    valid_target = hw_target == 0x84
+    fits_slot = size <= 0x160000
+    print(f"magic      : {magic!r} -> {'PASS' if valid_magic else 'FAIL'}")
+    print(f"version    : 0x{version:08X}  (camera max: 0x00010014 -> {'PASS' if valid_version else 'FAIL'})")
+    print(f"hw_target  : 0x{hw_target:02X}        (camera req: 0x84       -> {'PASS' if valid_target else 'FAIL'})")
     print(f"network    : {net_name}")
     print(f"counts     : layers={layer_cnt}, ops={op_cnt}, inputs={in_cnt}, outputs={out_cnt}, feat_db=0x{feat_db:X}")
     print(f"memory     : pool.size={pool_size:,}, vip_sram.size={vip_size:,}")
+
+    print("slot fit (<=0x160000):", "PASS" if fits_slot else "FAIL (exceeds 1.44 MB)")
+    oob = [name for name, (off, length) in secs.items() if off + length > size]
+    print("section bounds:", "ALL PASS" if not oob else f"FAIL OOB: {oob}")
+    if oob or not (valid_magic and valid_version and valid_target and fits_slot):
+        return False
+
+    # Bound every loop by its own section before reading records.
+    for name, count, stride in (("input_table", in_cnt, 116), ("output_table", out_cnt, 116),
+                                ("layer_table", layer_cnt, 76)):
+        if not count or count * stride > secs[name][1]:
+            print(f"{name}: FAIL (invalid record count {count})")
+            return False
 
     def dump_io(label, off, cnt):
         for idx in range(cnt):
@@ -42,7 +60,6 @@ def parse_vpmn(path):
     dump_io("input", secs["input_table"][0], in_cnt)
     dump_io("output", secs["output_table"][0], out_cnt)
 
-    # First 5 layers
     l_off, l_sz = secs["layer_table"]
     print(f"layers (first 6 of {layer_cnt}):")
     for idx in range(min(layer_cnt, 6)):
@@ -51,11 +68,6 @@ def parse_vpmn(path):
         lid, lcnt, luid = struct.unpack_from("<3I", data, p + 64)
         print(f"  layer[{idx}]: id={lid} uid={luid} name={lname}")
 
-    # Bounds check
-    oob = [k for k, (o, s) in secs.items() if o + s > size]
-    print("section bounds:", "ALL PASS" if not oob else f"OOB: {oob}")
-    print("slot fit (<=0x160000):", "PASS" if size <= 0x160000 else "FAIL (exceeds 1.44 MB)")
-
     # Operation table: unit type per op (1 = SH shader, 2 = NN (indexes the 128-B nn_op_data entries), 3 = TP (192-B
     # tp_op_data entries); 0xFFFF / 0xFFFE = init / end markers).
     # The NV12 preproc and the nearest-resize layers only exist as SH ops (stock 2nd slot: 3 SH). The TIM-VX
@@ -63,7 +75,8 @@ def parse_vpmn(path):
     # the .nb looks fine above, but the graph has no input conversion and no upsampling.
     o_off, o_sz = secs["operation_table"]
     ent = o_sz // op_cnt if op_cnt else 0
-    if ent and o_sz == ent * op_cnt:
+    # TIM-VX and Acuity encode different operation record widths.
+    if ent in (24, 28) and o_sz == ent * op_cnt:
         types = [struct.unpack_from("<I", data, o_off + i * ent)[0] for i in range(op_cnt)]
         zero = sum(1 for i in range(op_cnt) if not any(data[o_off + i * ent: o_off + (i + 1) * ent]))
         n_sh, n_nn, n_tp = types.count(1), types.count(2), types.count(3)
@@ -71,8 +84,17 @@ def parse_vpmn(path):
         ok = zero == 0 and (n_sh > 0 or not has_sh_layer)
         print(f"ops by unit ({ent} B entries): SH={n_sh} NN={n_nn} TP={n_tp} empty={zero} ->",
               "PASS" if ok else "FAIL (shader ops missing / empty op entries: not deployable)")
-    else:
-        print(f"ops by unit: operation_table size {o_sz} not a multiple of op count {op_cnt} -> UNCHECKED")
+        return ok
+    print(f"ops by unit: FAIL (operation_table size {o_sz}, op count {op_cnt})")
+    return False
 
 if __name__ == "__main__":
-    parse_vpmn(sys.argv[1])
+    if len(sys.argv) != 2:
+        print(f"Usage: {Path(sys.argv[0]).name} <network.nb>", file=sys.stderr)
+        sys.exit(2)
+    try:
+        valid = parse_vpmn(sys.argv[1])
+    except (OSError, struct.error) as exc:
+        print(f"validation: FAIL - {exc}", file=sys.stderr)
+        sys.exit(1)
+    sys.exit(0 if valid else 1)
