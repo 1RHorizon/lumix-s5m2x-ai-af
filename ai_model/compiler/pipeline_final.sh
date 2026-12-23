@@ -1,20 +1,91 @@
 #!/bin/bash
-# Final package for one checkpoint: CLE export at the INT8-recalibrated obj shift -> 0x10014 NBG -> full INT8 check.
-# Usage: pipeline_final.sh <name> <ckpt> <key> <obj_shift>     (resumable: RESUME=1 keeps finished INT8 chunks)
-# Needs $LUMIX_ROOT/deploy/ containing flat deploy scripts + eval_in (from fw_sim.py --dump-inputs).
+# Reproducible deploy pipeline for LUMIX hm_d_nw_2nd (TIM-VX 0x00010014 NV12 NBG).
+#
+# Usage:
+#   [CLE=0] [FOLD_SHUFFLE=0] [OBJ_SCALE=2.0] [OBJ_PIVOT=-1.7346] [CALIB=256] \
+#   [EXPECTED_SHA256=<sha256>] [SKIP_EVAL=0] \
+#   bash pipeline_final.sh <name> <ckpt> <key> <obj_shift>
+#
+# Exact v1.3.0 release reproduction commands (run in $LUMIX_ROOT/deploy):
+#   #1 v1.3.0 SHARP20 fp008 (default):
+#     CLE=0 FOLD_SHUFFLE=0 OBJ_SCALE=2.0 OBJ_PIVOT=-1.7346 CALIB=256 \
+#     EXPECTED_SHA256=3a1b254190ff7e88507e6c903e2a0ebf4f4b868d8088b78f5c39f232e164f90f \
+#     bash pipeline_final.sh v216_rot14_sharp20_normal_fp008 \
+#       /root/lumix-acuity/runs/v2_16/s5m2x_v2_16_stock_rot14_fwqat/last.pt ema -4.06
+#
+#   #2 v1.3.0 SHARP20 fp003 (low-FP):
+#     CLE=0 FOLD_SHUFFLE=0 OBJ_SCALE=2.0 OBJ_PIVOT=-1.7346 CALIB=256 \
+#     EXPECTED_SHA256=e653304269b3516c19a6070da4e18179a24c47f47c9b827a321494b617880506 \
+#     bash pipeline_final.sh v216_rot14_sharp20_normal_fp003 \
+#       /root/lumix-acuity/runs/v2_16/s5m2x_v2_16_stock_rot14_fwqat/last.pt ema -5.79
+#
+# Notes:
+# - Default flags match v1.3.0 release metadata: cle=false, fold_shuffle=false,
+#   obj_scale=2.0, obj_pivot=-1.7346, calib=256 (stratified rounding yields 255 PNGs),
+#   and build_nbg.sh (--algorithm normal, TIM-VX v1.1.50 0x00010014).
+# - Needs $LUMIX_ROOT/deploy/ containing flat deploy scripts + eval_in (from fw_sim.py --dump-inputs).
+
+set -euo pipefail
+
+if [ $# -lt 4 ]; then
+  echo "Usage: bash $0 <name> <ckpt> <key> <obj_shift>" >&2
+  exit 2
+fi
+
 NAME=$1; CK=$2; KEY=$3; C=$4
 L=${LUMIX_ROOT:-$HOME/lumix-acuity}
+PY=${PY:-$L/.venv/bin/python}
+CLE=${CLE:-0}
+FOLD_SHUFFLE=${FOLD_SHUFFLE:-0}
+OBJ_SCALE=${OBJ_SCALE:-2.0}
+OBJ_PIVOT=${OBJ_PIVOT:--1.7346}
+CALIB=${CALIB:-256}
+EXPECTED_SHA256=${EXPECTED_SHA256:-}
+SKIP_EVAL=${SKIP_EVAL:-0}
+
 cd "$L/deploy"
 exec > "$NAME.pipeline.log" 2>&1
-set -uo pipefail
-PY=${PY:-$L/.venv/bin/python}
-if [ ! -f $NAME/${NAME}_timvx_0x10014.nb ]; then
-  echo "== export $(date +%T)"; $PY -u export_deploy.py --ckpt $CK --key $KEY --obj-shift $C --cle --out-dir $NAME || exit 1
-  echo "== build $(date +%T)"; bash build_nbg.sh $NAME $NAME || exit 1
+
+echo "== config: name=$NAME ckpt=$CK key=$KEY obj_shift=$C obj_scale=$OBJ_SCALE obj_pivot=$OBJ_PIVOT cle=$CLE fold_shuffle=$FOLD_SHUFFLE calib=$CALIB"
+
+NB="$NAME/${NAME}_timvx_0x10014.nb"
+if [ ! -f "$NB" ]; then
+  EXPORT_ARGS=(
+    --ckpt "$CK"
+    --key "$KEY"
+    --obj-shift "$C"
+    --obj-scale "$OBJ_SCALE"
+    --obj-pivot "$OBJ_PIVOT"
+    --calib "$CALIB"
+    --out-dir "$NAME"
+  )
+  [ "$CLE" = "1" ] && EXPORT_ARGS+=(--cle)
+  [ "$FOLD_SHUFFLE" = "0" ] && EXPORT_ARGS+=(--no-fold-shuffle)
+
+  echo "== export $(date +%T): $PY -u export_deploy.py ${EXPORT_ARGS[*]}"
+  "$PY" -u export_deploy.py "${EXPORT_ARGS[@]}"
+  echo "== build $(date +%T): bash build_nbg.sh $NAME $NAME"
+  bash build_nbg.sh "$NAME" "$NAME"
 fi
-echo "== int8 $(date +%T)"; RESUME=1 bash int8_eval.sh $NAME v21/eval_in 250 > $NAME/int8_eval.log 2>&1 || { tail -3 $NAME/int8_eval.log; exit 1; }
-echo "== fw_sim $(date +%T)"; $PY -u fw_sim.py --ckpt $CK --key $KEY --device cuda --fp-extra 0.05,0.2 --int8-dir $NAME/inf_eval --int8-c $C \
-  --out $NAME/fw_sim_int8.json > $NAME/fw_sim_int8.log 2>&1
-grep -E "recalibration|variant|deploy\)|INT8|C at|@HardNeg" $NAME/fw_sim_int8.log
-md5sum $NAME/${NAME}_timvx_0x10014.nb
+
+ACTUAL_SHA256=$(sha256sum "$NB" | awk '{print $1}')
+echo "== sha256: $ACTUAL_SHA256  $NB"
+if [ -n "$EXPECTED_SHA256" ]; then
+  if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+    echo "ERROR: SHA-256 mismatch! expected=$EXPECTED_SHA256 actual=$ACTUAL_SHA256" >&2
+    exit 1
+  fi
+  echo "== sha256 check: PASS"
+fi
+
+if [ "$SKIP_EVAL" != "1" ]; then
+  echo "== int8 $(date +%T)"
+  RESUME=1 bash int8_eval.sh "$NAME" v21/eval_in 250 > "$NAME/int8_eval.log" 2>&1 || { tail -5 "$NAME/int8_eval.log"; exit 1; }
+  echo "== fw_sim $(date +%T)"
+  "$PY" -u fw_sim.py --ckpt "$CK" --key "$KEY" --device cuda --fp-extra 0.05,0.2 \
+    --int8-dir "$NAME/inf_eval" --int8-c "$C" \
+    --out "$NAME/fw_sim_int8.json" > "$NAME/fw_sim_int8.log" 2>&1
+  grep -E "recalibration|variant|deploy\)|INT8|C at|@HardNeg" "$NAME/fw_sim_int8.log" || true
+fi
+
 echo "FINAL_DONE $(date +%T)"
