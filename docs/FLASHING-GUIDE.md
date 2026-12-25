@@ -3,7 +3,7 @@
 > 适用机身：**Panasonic LUMIX DC-S5M2X (`MC8223X`) V2.7 (`0x0274`)** 与 **DC-S5M2 (`MC8223`) V3.7 (`0x0374`)**  
 > **验证范围说明（请务必看清）**：
 > - **已真机实刷验证**：`v1.2.0`（同架构/同容器/`pool=762,880 B`）已在 **S5M2X**（`0x0280 / 0x0300 / 0x0310`）与社区 **S5M2**（`0x0380 / 0x0390`，Issue #1）完成真机实刷，确认 `policy=1` 跨包持久保留且 NPU 正常点亮。
-> - **当前最新版 `v1.3.0 Sharp20` 状态**：沿用完全一致的图拓扑、算子数、`pool=762,880 B` 内存规格与 `0x00010014` 容器，已通过 `verify_vpmn.py`、二进制零点审计（`in_zp=128..138`）、Vivante 6.4.11 原生 NV12 仿真与 3,018 图真实 Acuity INT8 评测；**但尚未完成真机实刷以及连续追焦、4K60/Open Gate 长时间录像等真机工况验证**，刷入前请做好完整 EEPROM 备份与回滚包准备。
+> - **当前最新版 `v1.4.0`（`V2.17 Tight-Torso Sharp15`, `α=1.50`）状态**：沿用完全一致的 `stock` 图拓扑、算子数（`425`）、`pool=762,880 B` 内存规格与 `0x00010014` 容器，已通过 `verify_vpmn.py`、二进制零点审计（`in_zp=128..131`）、S1R2 VPMN 硬件契约校验、1,013 帧独立盲测实拍视频、408 图 `±45°` 内接椭圆 GT 与 3,018 图真实 Acuity 5.21.1 INT8 全量评测；**但尚未完成真机实刷以及连续追焦、4K60/Open Gate 长时间录像等真机工况验证**，刷入前请做好完整 EEPROM 备份与回滚包准备。
 >
 > 合规声明：本文档不含固件二进制、AES 密钥、相机序列号或 EEPROM 备份。
 
@@ -12,7 +12,7 @@
 ## 0. 刷前必读：核心原理与实机避坑要点
 
 1. **必须用 58 组件白名单全量包（`179,207,168 B`）**：
-   - S5M2X / S5M2 菜单升级器（`MENU → 设置 → 版本显示 → 固件更新`）**拒收 `n=1` 部分包**（会报 `未找到固件更新文件`），要求精确 58 组件完整包与**高 12 位版本号递增**（S5M2X 如 `0x0274 → 0x0280 → 0x0320`；S5M2 如 `0x0374 → 0x0380 → 0x0390`）。
+   - S5M2X / S5M2 菜单升级器（`MENU → 设置 → 版本显示 → 固件更新`）**拒收 `n=1` 部分包**（会报 `未找到固件更新文件`），要求精确 58 组件完整包与**高 12 位版本号递增**（S5M2X 如 `0x0274 → 0x0280 → 0x0340`；S5M2 如 `0x0374 → 0x0380 → 0x0400`）。
    - [tools/pack_full_upd.py](../tools/pack_full_upd.py) 硬性锁死白名单：**仅修改 `eep_fix`（来自本机 F 区备份）与至多 1 个 NPU 模型槽（`hm_d_nw_*`）**；其余 56–57 个官方组件（包括 `loader1`、`program`、`compress_pr`、`eep_adj`、`kizu_data`、`vkizu_data`、`usbcharge`）**逐字节原样拷贝官方模板包的原始密文、IV、logical 与 SHA-256**，并在落盘前强制过 7 项硬审计（任一项不通过直接拒绝写入）。
 2. **严禁跨机型混刷**：
    - S5M2X 必须使用官方 `S5m2XV27.bin` + 本机 `S5M2XF.TXT` + S5M2X 密钥；
@@ -39,13 +39,13 @@
    - S5M2：`work/S5m2_V37.bin`（V3.7 `0x0374`）
 2. 从本机提取的 **32 位十六进制 AES-128 密钥**（参考上游 `lumix-s5m2x-research` 的 `blindkey` 只读工具，仅走环境变量 `LUMIX_AES_KEY`，绝不写入文件）；
 3. 本机导出的 5 区 EEPROM 备份（S5M2X 为 `work/S5M2XF.TXT`，S5M2 为 `work/S5M2F.TXT`）；
-4. 从本仓库 [Releases](https://github.com/1RHorizon/lumix-s5m2x-ai-af/releases/tag/v1.3.0) 下载的 **`v1.3.0`** `.nb` 模型文件，先做 SHA-256 与 VPMN 容器双校验：
+4. 从本仓库 [Releases](https://github.com/1RHorizon/lumix-s5m2x-ai-af/releases/tag/v1.4.0) 下载的 **`v1.4.0`** `.nb` 模型文件，先做 SHA-256 与 VPMN 容器双校验：
    ```bash
-   # 核对 SHA-256（#1 fp008 应为 3a1b2541...164f90f；#2 fp003 应为 e6533042...17880506）
-   shasum -a 256 work/v216_rot14_sharp20_normal_fp008_timvx_0x10014.nb
+   # 核对 SHA-256（应为 5ae86f262c2c42e4349ba7d9b3fda187bbf1769130f3665e3bc50f2ba6cf4a9b）
+   shasum -a 256 work/v217_stock_torso_sharp15_normal_timvx_0x10014.nb
 
    # VPMN 16 段容器与算子校验
-   python tools/verify_vpmn.py work/v216_rot14_sharp20_normal_fp008_timvx_0x10014.nb
+   python tools/verify_vpmn.py work/v217_stock_torso_sharp15_normal_timvx_0x10014.nb
    ```
    确认输出全部 `PASS`，且 `version=0x00010014`、`hw_target=0x84`、`feat_db=0x23`、`pool.size=762,880`、`SH=3`、`empty=0`。
 
@@ -85,34 +85,26 @@ python tools/pack_full_upd.py build \
   --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0280 \
   --out work/S5M2X_full_0280_probe_policy1.upd
 
-# 2) 主力模型包（v1.3.0 Sharp20 fp008，hm_d_nw_2nd，ver 0x0320 -> SD卡命名 S5M2XV32.BIN）
+# 2) 主力模型包（v1.4.0 V2.17 Tight-Torso Sharp15，hm_d_nw_2nd，ver 0x0340 -> SD卡命名 S5M2XV34.BIN）
 python tools/pack_full_upd.py build \
-  --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0320 \
+  --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0340 \
   --slot hm_d_nw_2nd \
-  --nb work/v216_rot14_sharp20_normal_fp008_timvx_0x10014.nb \
+  --nb work/v217_stock_torso_sharp15_normal_timvx_0x10014.nb \
   --allow-over-pool \
-  --out work/S5M2X_full_0320_2nd_v216_sharp20_fp008.upd
+  --out work/S5M2X_full_0340_2nd_v140_stock_torso_a150.upd
 
-# 3) 低误检备选包（v1.3.0 Sharp20 fp003，可选，ver 0x0330 -> SD卡命名 S5M2XV33.BIN）
-python tools/pack_full_upd.py build \
-  --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0330 \
-  --slot hm_d_nw_2nd \
-  --nb work/v216_rot14_sharp20_normal_fp003_timvx_0x10014.nb \
-  --allow-over-pool \
-  --out work/S5M2X_full_0330_2nd_v216_sharp20_fp003.upd
-
-# 4) 原厂模型回滚包（保留 policy=1，方便后续继续换模型，ver 0x0390 -> SD卡命名 S5M2XV39.BIN）
+# 3) 原厂模型回滚包（保留 policy=1，方便后续继续换模型，ver 0x0390 -> SD卡命名 S5M2XV39.BIN）
 python tools/pack_full_upd.py build \
   --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0390 \
   --out work/S5M2X_full_0390_rollback_stock_policy1.upd
 
-# 5) 100% 恢复出厂包（原厂模型 + policy=0，ver 0x0400 -> SD卡命名 S5M2XV40.BIN）
+# 4) 100% 恢复出厂包（原厂模型 + policy=0，ver 0x0400 -> SD卡命名 S5M2XV40.BIN）
 python tools/pack_full_upd.py build \
   --pkg "$PKG" --eep-fix-txt "$EEP" --policy 0 --version 0x0400 \
   --out work/S5M2X_full_0400_rollback_factory_policy0.upd
 
 # 独立复查生成的模型包（验证 58 条记录 diff、CRC32、解密回环与 VPMN 容器）
-python tools/pack_full_upd.py check work/S5M2X_full_0320_2nd_v216_sharp20_fp008.upd --pkg "$PKG"
+python tools/pack_full_upd.py check work/S5M2X_full_0340_2nd_v140_stock_torso_a150.upd --pkg "$PKG"
 ```
 
 ### 4.2 S5M2（`MC8223`，官方底包 V3.7 `0x0374`）
@@ -127,37 +119,29 @@ python tools/pack_full_upd.py build \
   --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0380 \
   --out work/S5M2_full_0380_probe_policy1.upd
 
-# 2) 主力模型包（v1.3.0 Sharp20 fp008，hm_d_nw_2nd，ver 0x0390 -> SD卡命名 S5M2_V39.BIN）
-python tools/pack_full_upd.py build \
-  --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0390 \
-  --slot hm_d_nw_2nd \
-  --nb work/v216_rot14_sharp20_normal_fp008_timvx_0x10014.nb \
-  --allow-over-pool \
-  --out work/S5M2_full_0390_2nd_v216_sharp20_fp008.upd
-
-# 3) 低误检备选包（v1.3.0 Sharp20 fp003，可选，ver 0x0400 -> SD卡命名 S5M2_V40.BIN）
+# 2) 主力模型包（v1.4.0 V2.17 Tight-Torso Sharp15，hm_d_nw_2nd，ver 0x0400 -> SD卡命名 S5M2_V40.BIN）
 python tools/pack_full_upd.py build \
   --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0400 \
   --slot hm_d_nw_2nd \
-  --nb work/v216_rot14_sharp20_normal_fp003_timvx_0x10014.nb \
+  --nb work/v217_stock_torso_sharp15_normal_timvx_0x10014.nb \
   --allow-over-pool \
-  --out work/S5M2_full_0400_2nd_v216_sharp20_fp003.upd
+  --out work/S5M2_full_0400_2nd_v140_stock_torso_a150.upd
 
-# 4) 原厂模型回滚包（保留 policy=1，ver 0x0410 -> SD卡命名 S5M2_V41.BIN）
+# 3) 原厂模型回滚包（保留 policy=1，ver 0x0410 -> SD卡命名 S5M2_V41.BIN）
 python tools/pack_full_upd.py build \
   --pkg "$PKG" --eep-fix-txt "$EEP" --policy 1 --version 0x0410 \
   --out work/S5M2_full_0410_rollback_stock_policy1.upd
 
-# 5) 100% 恢复出厂包（原厂模型 + policy=0，ver 0x0420 -> SD卡命名 S5M2_V42.BIN）
+# 4) 100% 恢复出厂包（原厂模型 + policy=0，ver 0x0420 -> SD卡命名 S5M2_V42.BIN）
 python tools/pack_full_upd.py build \
   --pkg "$PKG" --eep-fix-txt "$EEP" --policy 0 --version 0x0420 \
   --out work/S5M2_full_0420_rollback_factory_policy0.upd
 
 # 独立复查生成的模型包
-python tools/pack_full_upd.py check work/S5M2_full_0390_2nd_v216_sharp20_fp008.upd --pkg "$PKG"
+python tools/pack_full_upd.py check work/S5M2_full_0400_2nd_v140_stock_torso_a150.upd --pkg "$PKG"
 ```
 
-> 命名说明：exFAT / FAT32 文件系统不区分大小写，`S5M2_V38.BIN` 与 `S5m2_V38.bin`、`S5M2XV32.BIN` 与 `S5m2XV32.bin` 在机内完全等价。为避免混淆，本文统一使用全大写 `.BIN` 并与 `--version` 高 12 位版本号一一对应。
+> 命名说明：exFAT / FAT32 文件系统不区分大小写，`S5M2_V40.BIN` 与 `S5m2_V40.bin`、`S5M2XV34.BIN` 与 `S5m2XV34.bin` 在机内完全等价。为避免混淆，本文统一使用全大写 `.BIN` 并与 `--version` 高 12 位版本号一一对应。
 
 ---
 
@@ -166,8 +150,7 @@ python tools/pack_full_upd.py check work/S5M2_full_0390_2nd_v216_sharp20_fp008.u
 | 阶段 | S5M2X（V2.7 底包）输入包 → SD 卡文件名 | S5M2（V3.7 底包）输入包 → SD 卡文件名 |
 | --- | --- | --- |
 | 1. 探针包 | `S5M2X_full_0280_probe_policy1.upd` → **`S5M2XV28.BIN`**（`0x0280`） | `S5M2_full_0380_probe_policy1.upd` → **`S5M2_V38.BIN`**（`0x0380`） |
-| 2. 主力模型 `fp008` | `S5M2X_full_0320_2nd_v216_sharp20_fp008.upd` → **`S5M2XV32.BIN`**（`0x0320`） | `S5M2_full_0390_2nd_v216_sharp20_fp008.upd` → **`S5M2_V39.BIN`**（`0x0390`） |
-| 2(备选). 低误检 `fp003` | `S5M2X_full_0330_2nd_v216_sharp20_fp003.upd` → **`S5M2XV33.BIN`**（`0x0330`） | `S5M2_full_0400_2nd_v216_sharp20_fp003.upd` → **`S5M2_V40.BIN`**（`0x0400`） |
+| 2. 主力模型 `v1.4.0` | `S5M2X_full_0340_2nd_v140_stock_torso_a150.upd` → **`S5M2XV34.BIN`**（`0x0340`） | `S5M2_full_0400_2nd_v140_stock_torso_a150.upd` → **`S5M2_V40.BIN`**（`0x0400`） |
 | 3. 回滚原厂 (`policy=1`) | `S5M2X_full_0390_rollback_stock_policy1.upd` → **`S5M2XV39.BIN`**（`0x0390`） | `S5M2_full_0410_rollback_stock_policy1.upd` → **`S5M2_V41.BIN`**（`0x0410`） |
 
 1. **机内格式化**：将 SD 卡插回卡槽 1，正常开机执行 **`MENU → 设置 → 卡格式化 → 卡槽 1`**。
@@ -175,12 +158,12 @@ python tools/pack_full_upd.py check work/S5M2_full_0390_2nd_v216_sharp20_fp008.u
    - 拔卡插电脑，将探针包拷至 SD 卡根目录并按上表重命名（S5M2X 用 **`S5M2XV28.BIN`**，S5M2 用 **`S5M2_V38.BIN`**）；
    - 核对文件大小精确为 `179,207,168 B` 且 SHA-256 吻合，安全弹出；
    - 插回卡槽 1，开机进 **`MENU → 设置 → 版本显示 → 固件更新`**，确认弹窗后等待进度条走完自动重启。
-3. **再刷 `v1.3.0` 模型包**：
-   - 拔卡插电脑，**删除根目录探针包**，拷入目标模型包并按上表重命名（如 S5M2X 主力包用 **`S5M2XV32.BIN`**，S5M2 主力包用 **`S5M2_V39.BIN`**）；
+3. **再刷 `v1.4.0` 模型包**：
+   - 拔卡插电脑，**删除根目录探针包**，拷入目标模型包并按上表重命名（S5M2X 主力包用 **`S5M2XV34.BIN`**，S5M2 主力包用 **`S5M2_V40.BIN`**）；
    - 核对 `179,207,168 B` + SHA-256，安全弹出；
    - 插回卡槽 1，直接走 **`MENU → 设置 → 版本显示 → 固件更新`**（无需重进服务模式），等待进度条走完自动重启即完成刷写。
 4. **版本号显示与实机测试边界说明**：
-   - **菜单版本显示不变属正常**：`MENU → 版本显示` 读取的是 `compress_pr` 代码中的硬编码版本（本项目保持 `compress_pr` 原厂不动），刷完后仍显示 `Ver. 2.7`（S5M2X）或 `Ver. 3.7`（S5M2）；但 `pack_full_upd.py` 会把 `--version` 同步写入 `eep_fix +0x181E2/+0x181E4`，用 `ROM BACKUP` 导出 F 区即可核对版本戳已更新。
+   - **菜单版本显示不变属正常**：`MENU → 版本显示` 读取的是 `compress_pr` 代码中的硬编码版本（本项目保持 `compress_pr` 原厂不动），刷完后仍显示 `Ver. 2.7`（S5M2X）或 `Ver. 3.7`（S5M2）；但 `pack_full_upd.py` 会把 `--version` 同步写入 `eep_fix +0x181E2/+0x181E4`，用 `ROM BACKUP` 导出 F 区即可核对版本戳已更新（如 `0x0340` / `0x0400`）。
    - **区分“测试卡原图模型表现”与“相机拍屏输入表现”**：
      - [images/verify_on_camera.jpg](../images/verify_on_camera.jpg) 在 Vivante 6.4.11 原生 NV12 仿真器中使用的是**无边框纯原图输入**；
      - 用真机对着显示器/手机拍屏时，输入画面实际混入了**相机 UI / 屏幕边框、背光抬灰、环境反光、摩尔纹和伽马偏色**，暗光与斜拍子图的对比度显著下降，容易漏框。**切勿把拍屏出框数作为模型通过/失败的唯一依据**。

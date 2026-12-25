@@ -6,8 +6,15 @@
 #   [EXPECTED_SHA256=<sha256>] [SKIP_EVAL=0] \
 #   bash pipeline_final.sh <name> <ckpt> <key> <obj_shift>
 #
-# Exact v1.3.0 release reproduction commands (run in $LUMIX_ROOT/deploy):
-#   #1 v1.3.0 SHARP20 fp008 (default):
+# Exact v1.4.0 release reproduction command (run in $LUMIX_ROOT/deploy):
+#   v1.4.0 V2.17 Tight-Torso Sharp15 (alpha=1.50, zero 3018-tuning leakage):
+#     CLE=0 FOLD_SHUFFLE=0 OBJ_SCALE=1.50 OBJ_PIVOT=-1.7346010553881064 CALIB=256 \
+#     EXPECTED_SHA256=5ae86f262c2c42e4349ba7d9b3fda187bbf1769130f3665e3bc50f2ba6cf4a9b \
+#     bash pipeline_final.sh v217_stock_torso_sharp15_normal \
+#       /root/lumix-acuity/v217_int8_ab/FinalStockTorso_last.pt ema -2.580975
+#
+# Historical v1.3.0 release reproduction commands:
+#   #1 v1.3.0 SHARP20 fp008:
 #     CLE=0 FOLD_SHUFFLE=0 OBJ_SCALE=2.0 OBJ_PIVOT=-1.7346 CALIB=256 \
 #     EXPECTED_SHA256=3a1b254190ff7e88507e6c903e2a0ebf4f4b868d8088b78f5c39f232e164f90f \
 #     bash pipeline_final.sh v216_rot14_sharp20_normal_fp008 \
@@ -20,8 +27,8 @@
 #       /root/lumix-acuity/runs/v2_16/s5m2x_v2_16_stock_rot14_fwqat/last.pt ema -5.79
 #
 # Notes:
-# - Default flags match v1.3.0 release metadata: cle=false, fold_shuffle=false,
-#   obj_scale=2.0, obj_pivot=-1.7346, calib=256 (stratified rounding yields 255 PNGs),
+# - Default flags match v1.4.0 release metadata: cle=false, fold_shuffle=false,
+#   obj_scale=1.50, obj_pivot=-1.7346010553881064, calib=256 (stratified rounding yields 255 PNGs),
 #   and build_nbg.sh (--algorithm normal, TIM-VX v1.1.50 0x00010014).
 # - Needs $LUMIX_ROOT/deploy/ containing flat deploy scripts + eval_in (from fw_sim.py --dump-inputs).
 
@@ -37,8 +44,8 @@ L=${LUMIX_ROOT:-$HOME/lumix-acuity}
 PY=${PY:-$L/.venv/bin/python}
 CLE=${CLE:-0}
 FOLD_SHUFFLE=${FOLD_SHUFFLE:-0}
-OBJ_SCALE=${OBJ_SCALE:-2.0}
-OBJ_PIVOT=${OBJ_PIVOT:--1.7346}
+OBJ_SCALE=${OBJ_SCALE:-1.50}
+OBJ_PIVOT=${OBJ_PIVOT:--1.7346010553881064}
 CALIB=${CALIB:-256}
 EXPECTED_SHA256=${EXPECTED_SHA256:-}
 SKIP_EVAL=${SKIP_EVAL:-0}
