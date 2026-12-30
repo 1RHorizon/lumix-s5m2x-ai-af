@@ -30,7 +30,6 @@ import upd_format  # noqa: E402
 SLOT_SIZE = 0x160000          # 1,441,792 B fixed NPU slot size
 STOCK_2ND_POOL = 677_376      # stock 2nd/5th pool.size soft limit
 MIN_SLOT_MARGIN = 20 * 1024   # rule (a): >= 20 KB margin
-EXPECTED_MODEL = "MC8223X"
 EXPECTED_MODELS = ("MC8223", "MC8223X")
 
 SAFE_PROBE_SLOTS = ("lens_hist", "history")
@@ -69,18 +68,39 @@ def parse_version(val):
         if len(parts) != 3 or not (0 <= parts[0] <= 255 and 0 <= parts[1] <= 15 and 0 <= parts[2] <= 15):
             raise ValueError(f"invalid dotted version: {val!r}")
         return (parts[0] << 8) | (parts[1] << 4) | parts[2]
-    return int(s, 16) if s.lower().startswith("0x") else int(s, 16)
+    v = int(s, 16)
+    if not (0 <= v <= 0xFFFF):
+        raise ValueError(f"version out of u16 range (0x0000..0xFFFF): {val!r}")
+    return v
 
 
 def fmt_version(v):
     return f"0x{v:04X} ({(v >> 8) & 0xFF}.{(v >> 4) & 0xF}.{v & 0xF})"
 
 
+def atomic_write_bytes(out_path, data):
+    """Atomically write bytes to out_path via a sibling temporary file."""
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = out_path.with_name(f".{out_path.name}.{os.getpid()}.tmp")
+    try:
+        tmp_path.write_bytes(data)
+        os.replace(tmp_path, out_path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def refuse_same_path(out_path, pkg_path):
+    """Refuse to overwrite the official template package in place."""
+    if Path(out_path).resolve() == Path(pkg_path).resolve():
+        raise SystemExit(f"REFUSED: --out ({out_path}) must not overwrite template --pkg ({pkg_path})")
+
+
 def resolve_key(key_hex=None, key_file=None, required=True):
-    """Load 16-byte AES key without ever printing it."""
-    raw_hex = key_hex or os.environ.get("LUMIX_AES_KEY")
-    if raw_hex:
-        s = raw_hex.strip()
+    """Load 16-byte AES key without ever printing it. Priority: --key-hex > --key-file > LUMIX_AES_KEY."""
+    if key_hex:
+        s = key_hex.strip()
         if len(s) != 32:
             raise ValueError("AES key must be exactly 32 hex characters (16 bytes)")
         return bytes.fromhex(s)
@@ -97,6 +117,12 @@ def resolve_key(key_hex=None, key_file=None, required=True):
         if len(stripped) == 32:
             return bytes.fromhex(stripped)
         raise ValueError(f"no 32-hex-char key found in {p}")
+    env_hex = os.environ.get("LUMIX_AES_KEY")
+    if env_hex:
+        s = env_hex.strip()
+        if len(s) != 32:
+            raise ValueError("LUMIX_AES_KEY must be exactly 32 hex characters (16 bytes)")
+        return bytes.fromhex(s)
     if required:
         raise ValueError("AES key required for flags=3 encryption: pass --key-hex, --key-file, or LUMIX_AES_KEY")
     return None
@@ -114,7 +140,29 @@ def validate_vpmn_bytes(
     warnings = []
     size = len(data)
     if size < 0x200:
-        return {"ok": False, "errors": [f"file too small ({size} B)"], "warnings": []}
+        return {
+            "ok": False,
+            "errors": [f"file too small ({size} B, minimum VPMN header is 512 B)"],
+            "warnings": [],
+            "size": size,
+            "sec_end": 0,
+            "margin": SLOT_SIZE,
+            "version": 0,
+            "hw_target": 0,
+            "feat_db": 0,
+            "net_name": "",
+            "pool_size": 0,
+            "vip_size": 0,
+            "layers": 0,
+            "ops": 0,
+            "sh": 0,
+            "nn": 0,
+            "tp": 0,
+            "empty_ops": 0,
+            "layer0": "",
+            "inputs": [],
+            "outputs": [],
+        }
 
     magic = data[0:4]
     version, hw_target = struct.unpack_from("<II", data, 4)
@@ -130,10 +178,13 @@ def validate_vpmn_bytes(
 
     if magic != b"VPMN":
         errors.append(f"bad magic {magic!r} (expected b'VPMN')")
-    if version > 0x00010014:
-        errors.append(f"version 0x{version:08X} > camera max 0x00010014")
-    elif version != 0x00010014 and not allow_0x1000e:
-        errors.append(f"version 0x{version:08X} != primary 0x00010014 (pass --allow-0x1000e for fallback)")
+    if version == 0x00010014:
+        pass
+    elif version == 0x0001000E:
+        if not allow_0x1000e:
+            errors.append(f"version 0x{version:08X} != primary 0x00010014 (pass --allow-0x1000e for fallback)")
+    else:
+        errors.append(f"unsupported VPMN version 0x{version:08X} (expected 0x00010014 or 0x0001000E)")
     if hw_target != 0x84:
         errors.append(f"hw_target 0x{hw_target:02X} != 0x84")
     if version == 0x00010014 and feat_db != 0x23:
@@ -201,7 +252,9 @@ def validate_vpmn_bytes(
     # Validate layer[0] NV12 preprocess and op table (SH/NN/TP, zero empty ops)
     l_off, _l_sz = secs["layer_table"]
     layer0_name = ""
-    if layer_cnt > 0 and l_off + 76 <= size:
+    if layer_cnt == 0 or l_off + 76 > size:
+        errors.append(f"invalid layer_table (layer_cnt={layer_cnt}, off=0x{l_off:X})")
+    else:
         layer0_name = data[l_off:l_off + 64].split(b"\x00", 1)[0].decode("ascii", errors="replace")
         if "nv12" not in layer0_name.lower():
             errors.append(f"layer[0]={layer0_name!r} does not look like NV12 preprocess")
@@ -263,7 +316,7 @@ def find_record(upd, name):
     return matches[0]
 
 
-def check_upd(pkg_bytes, key=None, base_version=None, check_vpmn=True):
+def check_upd(pkg_bytes, key=None, base_version=None, check_vpmn=True, require_key=False):
     """Run the 6-point installability audit (Report 141 §6.5 & Report 63 §1.5)."""
     u = upd_format.Upd(pkg_bytes)
     checks = []
@@ -328,6 +381,7 @@ def check_upd(pkg_bytes, key=None, base_version=None, check_vpmn=True):
     sha_ok = True
     sha_details = []
     vpmn_details = []
+    skipped_enc = []
     for r in u.records:
         if r.size == 0:
             continue
@@ -335,6 +389,7 @@ def check_upd(pkg_bytes, key=None, base_version=None, check_vpmn=True):
             pt = u.data(r)
         elif r.flags == 3:
             if key is None:
+                skipped_enc.append(r.name)
                 sha_details.append(f"{r.name}:flags=3(未提供密钥跳过解密校验)")
                 continue
             pt = u.plaintext(r, key, aes=lumix_aes5)
@@ -360,7 +415,14 @@ def check_upd(pkg_bytes, key=None, base_version=None, check_vpmn=True):
                 if not vr["ok"]:
                     sha_ok = False
 
-    checks.append(("逐组件明文 SHA-256 正确", sha_ok, ", ".join(sha_details) or "no records"))
+    if skipped_enc and require_key:
+        sha_ok = False
+    sha_label = (
+        "逐组件明文 SHA-256 正确"
+        if not skipped_enc
+        else "逐组件明文 SHA-256（未提供密钥，已跳过加密组件解密）"
+    )
+    checks.append((sha_label, sha_ok, ", ".join(sha_details) or "no records"))
 
     all_ok = all(ok for _, ok, _ in checks)
     return {
@@ -368,6 +430,7 @@ def check_upd(pkg_bytes, key=None, base_version=None, check_vpmn=True):
         "upd": u,
         "checks": checks,
         "vpmn": vpmn_details,
+        "skipped_enc": skipped_enc,
     }
 
 
@@ -401,8 +464,11 @@ def _validate_version_bump(template_upd, target_ver, allow_same_version=False):
 def cmd_probe(args):
     if args.slot not in SAFE_PROBE_SLOTS:
         raise SystemExit(f"REFUSED: probe slot must be one of {SAFE_PROBE_SLOTS}, got {args.slot!r}")
+    refuse_same_path(args.out, args.pkg)
     tpl_bytes = Path(args.pkg).read_bytes()
     tpl = upd_format.Upd(tpl_bytes)
+    if not tpl.crc_ok():
+        raise SystemExit("REFUSED: official template UPD failed outer CRC32@0x40 check (file corrupted?)")
     ver = parse_version(args.version)
     _validate_version_bump(tpl, ver, args.allow_same_version)
 
@@ -429,16 +495,18 @@ def cmd_probe(args):
     if not audit["ok"]:
         raise SystemExit("AUDIT FAILED: refusing to write output")
     out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(out_bytes)
+    atomic_write_bytes(out_path, out_bytes)
     print(f"WROTE probe partial UPD -> {out_path} ({len(out_bytes):,} B, sha256={hashlib.sha256(out_bytes).hexdigest()})")
 
 
 def cmd_rollback(args):
     if args.slot not in SAFE_MODEL_SLOTS:
         raise SystemExit(f"REFUSED: rollback slot must be one of {SAFE_MODEL_SLOTS}, got {args.slot!r}")
+    refuse_same_path(args.out, args.pkg)
     tpl_bytes = Path(args.pkg).read_bytes()
     tpl = upd_format.Upd(tpl_bytes)
+    if not tpl.crc_ok():
+        raise SystemExit("REFUSED: official template UPD failed outer CRC32@0x40 check (file corrupted?)")
     ver = parse_version(args.version)
     _validate_version_bump(tpl, ver, args.allow_same_version)
 
@@ -465,16 +533,18 @@ def cmd_rollback(args):
     if not audit["ok"]:
         raise SystemExit("AUDIT FAILED: refusing to write output")
     out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(out_bytes)
+    atomic_write_bytes(out_path, out_bytes)
     print(f"WROTE stock rollback partial UPD -> {out_path} ({len(out_bytes):,} B, sha256={hashlib.sha256(out_bytes).hexdigest()})")
 
 
 def cmd_model(args):
     if args.slot not in SAFE_MODEL_SLOTS:
         raise SystemExit(f"REFUSED: model slot must be one of {SAFE_MODEL_SLOTS}, got {args.slot!r}")
+    refuse_same_path(args.out, args.pkg)
     tpl_bytes = Path(args.pkg).read_bytes()
     tpl = upd_format.Upd(tpl_bytes)
+    if not tpl.crc_ok():
+        raise SystemExit("REFUSED: official template UPD failed outer CRC32@0x40 check (file corrupted?)")
     ver = parse_version(args.version)
     _validate_version_bump(tpl, ver, args.allow_same_version)
     key = resolve_key(args.key_hex, args.key_file, required=True)
@@ -536,8 +606,7 @@ def cmd_model(args):
         raise SystemExit("INTERNAL ERROR: decrypt round-trip != padded .nb")
 
     out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(out_bytes)
+    atomic_write_bytes(out_path, out_bytes)
     print(f"WROTE model partial UPD -> {out_path} ({len(out_bytes):,} B, sha256={hashlib.sha256(out_bytes).hexdigest()})")
 
 

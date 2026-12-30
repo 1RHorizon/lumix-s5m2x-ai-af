@@ -264,22 +264,34 @@ def cbc_encrypt(data, key, iv, nr=5):
 
 
 def selftest():
-    """cross-check the two implementations and the reference pure-python aes5."""
+    """Self-contained encrypt/decrypt round-trip check (plus optional work/aes5 cross-check if present)."""
     import os
     import sys
-    sys.path.insert(0, r"work")
-    import aes5
+
+    ref_mod = None
+    if os.path.isdir("work"):
+        sys.path.insert(0, "work")
+        try:
+            import aes5 as ref_mod
+        except ImportError:
+            ref_mod = None
+
     key = bytes(range(16))
     iv = bytes(range(16, 32))
     ok = True
-    for n in (1, 2, 5, 33):
-        pt = os.urandom(n * 16)
-        ref = aes5.cbc_encrypt(pt, key, iv, 5, False)
+    for n_bytes in (16, 32, 80, 528, 535):
+        pt = os.urandom(n_bytes)
         mine = cbc_encrypt(pt, key, iv, 5)
-        back = cbc_decrypt(ref, key, iv, 5)
-        print("  n=%-3d enc==ref %-5s dec(ref)==pt %-5s roundtrip %-5s"
-              % (n, mine == ref, back == pt, cbc_decrypt(mine, key, iv) == pt))
-        ok &= (mine == ref) and (back == pt)
+        rt_ok = (cbc_decrypt(mine, key, iv, 5) == pt)
+        if ref_mod is not None and n_bytes % 16 == 0:
+            ref = ref_mod.cbc_encrypt(pt, key, iv, 5, False)
+            back = cbc_decrypt(ref, key, iv, 5)
+            print("  len=%-4d enc==ref %-5s dec(ref)==pt %-5s roundtrip %-5s"
+                  % (n_bytes, mine == ref, back == pt, rt_ok))
+            ok &= (mine == ref) and (back == pt) and rt_ok
+        else:
+            print("  len=%-4d roundtrip %-5s" % (n_bytes, rt_ok))
+            ok &= rt_ok
     return ok
 
 

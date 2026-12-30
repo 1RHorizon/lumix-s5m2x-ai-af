@@ -4,12 +4,13 @@
 # PRIMARY: <name>_timvx_0x10014.nb - same version / feat_db / op structure as the stock slot (SH=3: NV12 preproc and
 #   2 nearest resizes). dump_nv12_10014.c must RunGraph once: the simulator driver writes SH ops into the NBG only on
 #   execution, VerifyGraph alone leaves them as empty entries (every bridge .nb before 12-10 had that defect).
-# FALLBACK: <name>_acuity_0x1000e.nb - Acuity's own pack (also SH complete; ~46 KB larger). The V2.7 loader only checks
-#   magic, hw_target 0x84 and version <= 0x10014 (HANDOVER 3.9).
+# FALLBACK: <name>_acuity_0x1000e.nb - Acuity's own pack (also SH complete; ~46 KB larger), published if it passes validation.
+#   The V2.7 loader only checks magic, hw_target 0x84 and version <= 0x10014 (HANDOVER 3.9).
 #   Acuity 5.21.1: import onnx -> inputmeta (NV12 preproc node, RGB order, scale 1/255) -> uint8 asymmetric_affine PTQ over
 #   every calibration image -> export ovxlib (VIPNANODI_PID0X84) -> link the generated vnn_*.c against TIM-VX v1.1.50
 #   (dump_nv12_10014.c) -> VerifyGraph with VIV_VX_ENABLE_SAVE_NETWORK_BINARY writes network_binary.nb (0x10014).
 # Also prints the Acuity quantized-vs-PyTorch output drift on the 8 reference images.
+# The Acuity environment's Python needs PyYAML or ruamel.yaml for the quantization gate.
 # Usage: LUMIX_ROOT=/path/to/acuity-env build_nbg.sh <deploy_dir> [name]
 set -euo pipefail
 D=$(cd "$1" && pwd); NAME=${2:-$(basename "$D")}
@@ -27,11 +28,55 @@ N=$(grep -c . dataset.txt)
   # pegasus inference vs PyTorch: RGB order (reverse_channel false) and scale 1/255 reproduce the float graph exactly
   sed -e "s#reverse_channel: true#reverse_channel: false#" -e "s#scale: 1.0#scale: 0.00392156862745098#" \
       -e "s#add_preproc_node: false#add_preproc_node: true#" -e "s#preproc_type: IMAGE_RGB#preproc_type: IMAGE_NV12#" deploy_meta.yml > meta_nv12.yml
+  for pat in "reverse_channel: false" "scale: 0.00392156862745098" "add_preproc_node: true" "preproc_type: IMAGE_NV12"; do
+    grep -Fq "$pat" meta_nv12.yml || { echo "ERROR: sed failed to apply '$pat' in meta_nv12.yml" >&2; exit 1; }
+  done
   head -8 dataset.txt > dataset_ref.txt
   sed -e "s#path: dataset.txt#path: dataset_ref.txt#" meta_nv12.yml > meta_nv12_ref.yml
+  grep -Fq "path: dataset_ref.txt" meta_nv12_ref.yml || { echo "ERROR: sed failed to set dataset_ref.txt in meta_nv12_ref.yml" >&2; exit 1; }
   # --iterations: the default (1) calibrates on a single image
   $P quantize --model deploy.json --model-data deploy.data --with-input-meta meta_nv12.yml --quantizer asymmetric_affine \
       --qtype uint8 --algorithm normal --rebuild --iterations "$N" > quant.log 2>&1
+  "$PY" - <<'PY'
+import json
+
+try:
+    from yaml import safe_load
+except ImportError:
+    try:
+        from ruamel.yaml import YAML
+    except ImportError:
+        raise SystemExit("ERROR: quantization validation requires PyYAML or ruamel.yaml")
+    safe_load = YAML(typ="safe").load
+
+with open("deploy.json", encoding="utf-8") as f:
+    layers = json.load(f)["Layers"]
+with open("deploy.quantize", encoding="utf-8") as f:
+    params = safe_load(f)
+params = params.get("quantize_parameters") if isinstance(params, dict) else None
+if not isinstance(params, dict):
+    raise SystemExit("ERROR: deploy.quantize is missing the quantize_parameters mapping")
+
+sigmoids = {name: layer for name, layer in layers.items() if layer["op"].lower() == "sigmoid"}
+if len(sigmoids) < 6:
+    raise SystemExit(f"ERROR: expected >= 6 Sigmoid layers in deploy.json, got {len(sigmoids)}")
+
+# Check the input tensor, since Sigmoid outputs can legitimately have zero_point=0.
+for name, layer in sigmoids.items():
+    inputs = layer.get("inputs")
+    if not isinstance(inputs, list) or len(inputs) != 1 or not isinstance(inputs[0], str):
+        raise SystemExit(f"ERROR: Sigmoid {name} must have one tensor input")
+    tensor = inputs[0]
+    entry = params.get(tensor)
+    if not isinstance(entry, dict) or "zero_point" not in entry:
+        raise SystemExit(f"ERROR: missing zero_point for Sigmoid {name} input {tensor} in deploy.quantize")
+    zp = entry["zero_point"]
+    if isinstance(zp, list) and len(zp) == 1:
+        zp = zp[0]
+    if type(zp) is not int or not 0 < zp < 255:
+        raise SystemExit(f"ERROR: invalid zero_point {zp!r} for Sigmoid {name} input {tensor} in deploy.quantize")
+print(f"Sigmoid input zero_point gate: PASS ({len(sigmoids)} layers)")
+PY
   rm -rf inf_q
   $P inference --model deploy.json --model-data deploy.data --model-quantize deploy.quantize --dtype quantized \
       --with-input-meta meta_nv12_ref.yml --iterations 8 --output-dir inf_q > inf_q.log 2>&1
@@ -53,12 +98,22 @@ rm -rf nb && mkdir nb
   export VSIMULATOR_CONFIG=VIPNANODI_PID0X84 VIV_VX_ENABLE_SAVE_NETWORK_BINARY=1 VSI_USE_IMAGE_PROCESS=1
   ../exp/dump_nv12_10014 ../exp/v2.export.data > dump.log 2>&1
 )
+# Hard gates BEFORE promoting .nb artifacts to final release filenames
+SIG_CNT=$(grep -o '"SIGMOID"' nb/graph.json | wc -l | tr -d ' ')
+echo "SIGMOID ops in graph: $SIG_CNT"
+if [ "$SIG_CNT" -lt 6 ]; then
+  echo "ERROR: expected >= 6 SIGMOID ops in nb/graph.json (obj+cls across 3 scales), got $SIG_CNT" >&2
+  exit 1
+fi
+"$PY" "$VERIFY" --human-slot nb/network_binary.nb
 cp nb/network_binary.nb "${NAME}_timvx_0x10014.nb"
-cp exp_nbg_unify/network_binary.nb "${NAME}_acuity_0x1000e.nb"
-for f in "${NAME}_timvx_0x10014.nb" "${NAME}_acuity_0x1000e.nb"; do
-  "$PY" "$VERIFY" "$f" | grep -E "Report|version|hw_target|counts|memory|input\[|output\[|PASS|FAIL"
-done
-echo "SIGMOID ops in graph: $(grep -o '"SIGMOID"' nb/graph.json | wc -l)"
+fallback="${NAME}_acuity_0x1000e.nb"
+if "$PY" "$VERIFY" --human-slot exp_nbg_unify/network_binary.nb; then
+  cp exp_nbg_unify/network_binary.nb "$fallback"
+else
+  rm -f -- "$fallback"
+  echo "WARNING: Acuity fallback failed validation and was skipped: $fallback" >&2
+fi
 $PY - <<'PY'
 import glob, numpy as np
 ro = np.load("ref_outputs.npy")

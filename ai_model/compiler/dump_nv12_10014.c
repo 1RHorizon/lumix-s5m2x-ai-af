@@ -9,6 +9,10 @@
  * executed: VerifyGraph alone leaves them as all-zero op entries (no input conversion, no upsampling on the camera).
  * So: VerifyGraph, then one RunGraph (inputs are don't-care). */
 int main(int argc, char **argv) {
+    if (argc < 2) {
+        fprintf(stderr, "Usage: %s <v2.export.data>\n", argv[0]);
+        return 2;
+    }
     vsi_nn_preprocess_map_element_t *pre = vnn_GetPreProcessMap();
     uint32_t pre_cnt = vnn_GetPreProcessMapCount();
     // Acuity's vnn_v2.c adds the NV12 node when VSI_NN_ENABLE_PREPROC / vnn_CreateV2 uses pre_map!

@@ -126,7 +126,232 @@ class GpuCameraAug(nn.Module):
         self.n_steps = n_steps
         self.register_buffer("grid_x", torch.linspace(-1.0, 1.0, W_IN, device=device).view(1, 1, 1, W_IN))
         self.register_buffer("grid_y", torch.linspace(-1.0, 1.0, H_IN, device=device).view(1, 1, H_IN, 1))
+        self.register_buffer("px_x", torch.arange(W_IN, device=device, dtype=torch.float32).view(1, 1, 1, W_IN))
+        self.register_buffer("px_y", torch.arange(H_IN, device=device, dtype=torch.float32).view(1, 1, H_IN, 1))
         self.register_buffer("k_range", torch.arange(n_steps + 1, device=device, dtype=torch.float32))
+
+    @staticmethod
+    def _donor_full_canvas(rgb_donor, valid_donor):
+        """Crop active content from a pure-negative donor [3,H,W] (excluding black letterbox bars) and resize to [3,H,W]
+        with random mild crop + hflip so counterfactual pastes/bars never leak black letterbox edges."""
+        v = valid_donor[0] > 0.5
+        ys = torch.nonzero(v.any(dim=1)).flatten()
+        xs = torch.nonzero(v.any(dim=0)).flatten()
+        if len(ys) < 16 or len(xs) < 16:
+            crop = rgb_donor
+        else:
+            y0, y1 = int(ys[0].item()), int(ys[-1].item()) + 1
+            x0, x1 = int(xs[0].item()), int(xs[-1].item()) + 1
+            ch, cw = y1 - y0, x1 - x0
+            # Mild random sub-crop (75%..100%) for texture scale diversity
+            sc = 0.75 + 0.25 * float(torch.rand(1).item())
+            nh, nw = max(16, int(round(ch * sc))), max(16, int(round(cw * sc)))
+            dy = int(torch.randint(0, max(1, ch - nh + 1), (1,)).item())
+            dx = int(torch.randint(0, max(1, cw - nw + 1), (1,)).item())
+            crop = rgb_donor[:, y0 + dy : y0 + dy + nh, x0 + dx : x0 + dx + nw]
+        if float(torch.rand(1).item()) < 0.5:
+            crop = crop.flip(-1)
+        return F.interpolate(crop.unsqueeze(0), size=(H_IN, W_IN), mode="bilinear", align_corners=False).squeeze(0)
+
+    @torch.no_grad()
+    def _apply_bar_occlusion(self, rgb, valid, boxes_list, p_bar, is_pure_neg=None):
+        """V2.18b anti-shortcut counterfactual augmentation:
+        On positive images (prob p_bar):
+          - Mode 1 (~40% when batch has pure negatives): Real hard-neg background swap behind smooth elliptical
+            person silhouettes (breaks P(person | S5M2X railing / DTD / grid bg) = 0).
+          - Mode 2 (~30% when batch has pure negatives): Foreground real-hard-neg vertical/horizontal/grid bars
+            across bodies & >=18px heads (<=42% head coverage; <18px heads protected).
+          - Mode 3 (~30%, or 100% fallback): Procedural 3D-shaded wood/metal/painted bars & grids (50% bg slats / 50% fg).
+        On pure-negative images (prob 0.40 * p_bar when >=2 pure negatives exist in batch):
+          - Anti-boundary-shortcut symmetry: blends 1-2 smooth elliptical patches from another pure-negative image
+            using the exact same feathering, forcing P(person | elliptical blend edge) ~ 0.5."""
+        B, dev = rgb.shape[0], rgb.device
+        has_pos = torch.tensor(
+            [bool(len(bx) > 0 and (bx[:, 4] >= 0).any()) for bx in boxes_list],
+            device=dev, dtype=torch.bool,
+        )
+        if is_pure_neg is not None:
+            neg_idx_all = is_pure_neg.to(dev).bool().nonzero().squeeze(1)
+        else:
+            neg_idx_all = (~has_pos).nonzero().squeeze(1)
+        has_donors = int(len(neg_idx_all)) > 0
+
+        sel = has_pos & (torch.rand(B, device=dev) < float(p_bar))
+        out = rgb.clone()
+        px_x_2d = self.px_x[0, 0]  # [1, W]
+        px_y_2d = self.px_y[0, 0]  # [H, 1]
+
+        if sel.any():
+            idx = sel.nonzero().squeeze(1)
+            M = len(idx)
+
+            # Orientation: 75% vertical (+-12 deg), 15% horizontal (90+-10 deg), 10% crossed grid
+            mode_u = torch.rand(M, device=dev)
+            is_horiz = (mode_u >= 0.75) & (mode_u < 0.90)
+            is_grid = mode_u >= 0.90
+            ang = torch.where(
+                is_horiz,
+                (90.0 + _u(M, -10.0, 10.0, dev)) * (math.pi / 180.0),
+                _u(M, -12.0, 12.0, dev) * (math.pi / 180.0),
+            )
+            ca = torch.cos(ang).view(M, 1, 1, 1)
+            sa = torch.sin(ang).view(M, 1, 1, 1)
+            coord = self.px_x * ca + self.px_y * sa  # [M, 1, H, W]
+
+            period = _u(M, 20.0, 44.0, dev).view(M, 1, 1, 1)
+            duty = _u(M, 0.18, 0.34, dev).view(M, 1, 1, 1)
+            half_w = (0.5 * period * duty).clamp(min=2.0, max=7.0)
+            phase = _u(M, 0.0, 1.0, dev).view(M, 1, 1, 1) * period
+            u = torch.remainder(coord + phase, period) - 0.5 * period
+            dist = u.abs()
+            alpha = (half_w - dist + 0.5).clamp(0.0, 1.0)
+            cyl = 0.78 + 0.24 * torch.cos(math.pi * (u / half_w.clamp(min=1.0)).clamp(-1.0, 1.0))
+
+            if is_grid.any():
+                g_mask = is_grid.view(M, 1, 1, 1)
+                coord2 = -self.px_x * sa + self.px_y * ca
+                period2 = _u(M, 26.0, 56.0, dev).view(M, 1, 1, 1)
+                half_w2 = (_u(M, 0.14, 0.24, dev).view(M, 1, 1, 1) * 0.5 * period2).clamp(min=1.8, max=5.5)
+                phase2 = _u(M, 0.0, 1.0, dev).view(M, 1, 1, 1) * period2
+                u2 = torch.remainder(coord2 + phase2, period2) - 0.5 * period2
+                alpha2 = (half_w2 - u2.abs() + 0.5).clamp(0.0, 1.0)
+                alpha = torch.where(g_mask, torch.maximum(alpha, alpha2), alpha)
+
+            # Procedural natural palettes (fallback / Mode 3)
+            pal_u = torch.rand(M, device=dev)
+            col = torch.empty((M, 3, 1, 1), device=dev)
+            r_w = _u(M, 0.32, 0.56, dev)
+            g_w = r_w * _u(M, 0.62, 0.78, dev)
+            b_w = g_w * _u(M, 0.52, 0.72, dev)
+            v_m = _u(M, 0.12, 0.44, dev)
+            tint_m = _u(M, -0.03, 0.03, dev)
+            v_l = _u(M, 0.56, 0.80, dev)
+            is_wood = pal_u < 0.45
+            is_metal = (pal_u >= 0.45) & (pal_u < 0.80)
+            col[:, 0, 0, 0] = torch.where(is_wood, r_w, torch.where(is_metal, (v_m + tint_m).clamp(0.05, 0.9), v_l))
+            col[:, 1, 0, 0] = torch.where(is_wood, g_w, torch.where(is_metal, v_m, (v_l * _u(M, 0.92, 1.0, dev))))
+            col[:, 2, 0, 0] = torch.where(is_wood, b_w, torch.where(is_metal, (v_m - tint_m).clamp(0.05, 0.9), (v_l * _u(M, 0.84, 0.98, dev))))
+            grad_y = 1.0 + _u(M, -0.14, 0.14, dev).view(M, 1, 1, 1) * self.grid_y
+            grain = 1.0 + torch.randn((M, 1, H_IN, W_IN), device=dev) * 0.03
+            bar_rgb = (col * cyl * grad_y * grain).clamp(0.0, 1.0)
+
+            # Mode choice per sample:
+            #   0 = Real hard-neg full bg behind elliptical person silhouettes (35% if donors & has_body)
+            #   1 = Donor-palette 3D-shaded realistic bars (30% if donors: samples real donor color+lighting streak, zero collage artifacts)
+            #   2 = Procedural wood/metal/painted 3D bars (35%, 50% bg slats / 50% fg bars)
+            if has_donors:
+                cm_u = torch.rand(M, device=dev)
+                cf_mode = torch.where(cm_u < 0.35, 0, torch.where(cm_u < 0.65, 1, 2)).tolist()
+                donor_picks = neg_idx_all[torch.randint(0, len(neg_idx_all), (M,), device=dev)].tolist()
+            else:
+                cf_mode = [2] * M
+                donor_picks = [0] * M
+
+            bg_slats_proc = (torch.rand(M, device=dev) < 0.50).tolist()
+            bg_blend_strength = _u(M, 0.78, 0.95, dev).tolist()
+            feather_span = _u(M, 0.30, 0.55, dev).tolist()
+            keep_mask = torch.ones((M, 1, H_IN, W_IN), device=dev)
+            eff_src_alpha = alpha.clone()
+            idx_list = idx.tolist()
+
+            for k, bi in enumerate(idx_list):
+                bx = boxes_list[bi]
+                bx_np = (bx.detach().cpu().numpy() if torch.is_tensor(bx) else bx) if len(bx) else None
+                has_body = bool(bx_np is not None and (bx_np[:, 4] == 0).any())
+                cm = cf_mode[k]
+                # Never full-bg-swap head-only partial-label sets (WIDER/DarkFace) -> avoids floating heads & Clean-View body mismatch
+                if cm == 0 and not has_body:
+                    cm = 1
+                if cm in (0, 1):
+                    d_i = donor_picks[k]
+                    donor_img = self._donor_full_canvas(rgb[d_i], valid[d_i])
+                    if cm == 0:
+                        # Real hard-neg full background canvas behind person
+                        bar_rgb[k] = donor_img
+                        eff_src_alpha[k, 0].fill_(bg_blend_strength[k])
+                    else:
+                        # Low-frequency real donor material/lighting + 3D cylindrical slat shading (no busy collage strips)
+                        d_smooth = F.avg_pool2d(donor_img.unsqueeze(0), kernel_size=33, stride=1, padding=16).squeeze(0)
+                        d_mean = donor_img.mean(dim=(1, 2), keepdim=True)
+                        mat = 0.55 * d_smooth + 0.45 * d_mean
+                        bar_rgb[k] = (mat * cyl[k] * grain[k]).clamp(0.0, 1.0)
+
+                if bx_np is None or len(bx_np) == 0:
+                    continue
+                is_bg_mode = (cm == 0) or (cm == 2 and bg_slats_proc[k])
+                fspan = feather_span[k]
+                for row in bx_np:
+                    cls_id = int(round(float(row[4])))
+                    # In bg-swap modes, protect cls==-1 ignore regions too so Clean-View teacher never contradicts overwritten ignore people
+                    if cls_id < 0 and not is_bg_mode:
+                        continue
+                    x1, y1, x2, y2 = float(row[0]), float(row[1]), float(row[2]), float(row[3])
+                    bw, bh = max(x2 - x1, 1.0), max(y2 - y1, 1.0)
+                    if is_bg_mode:
+                        cx, cy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+                        rx, ry = 0.52 * bw, 0.52 * bh
+                        r2 = ((px_x_2d - cx) / max(rx, 1.0)).square() + ((px_y_2d - cy) / max(ry, 1.0)).square()
+                        ell = ((r2 - 0.78) / fspan).clamp(0.0, 1.0)
+                        keep_mask[k, 0] = torch.minimum(keep_mask[k, 0], ell)
+                    elif cls_id == 1:
+                        ix1, iy1 = max(0, int(math.floor(x1))), max(0, int(math.floor(y1)))
+                        ix2, iy2 = min(W_IN, int(math.ceil(x2))), min(H_IN, int(math.ceil(y2)))
+                        if ix2 <= ix1 or iy2 <= iy1:
+                            continue
+                        if max(bw, bh) < 18.0:
+                            cx, cy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+                            rx, ry = 0.50 * bw, 0.50 * bh
+                            r2 = ((px_x_2d - cx) / max(rx, 1.0)).square() + ((px_y_2d - cy) / max(ry, 1.0)).square()
+                            ell = ((r2 - 0.85) / 0.30).clamp(0.0, 1.0)
+                            keep_mask[k, 0] = torch.minimum(keep_mask[k, 0], ell)
+                        else:
+                            cov = float(alpha[k, 0, iy1:iy2, ix1:ix2].mean().item())
+                            if cov > 0.42:
+                                scale_k = min(0.35 / max(cov, 1e-4), 0.70)
+                                cx, cy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+                                rx, ry = 0.50 * bw, 0.50 * bh
+                                r2 = ((px_x_2d - cx) / max(rx, 1.0)).square() + ((px_y_2d - cy) / max(ry, 1.0)).square()
+                                ell = (scale_k + (1.0 - scale_k) * ((r2 - 0.85) / 0.30).clamp(0.0, 1.0))
+                                keep_mask[k, 0] = torch.minimum(keep_mask[k, 0], ell)
+
+            eff_alpha = (eff_src_alpha * keep_mask * valid[idx]).clamp(0.0, 1.0)
+            out[idx] = rgb[idx] * (1.0 - eff_alpha) + bar_rgb * eff_alpha
+
+        # Anti-boundary-shortcut symmetry on pure negatives: apply same elliptical feathering from another pure negative
+        if int(len(neg_idx_all)) >= 2:
+            neg_sel_m = torch.rand(len(neg_idx_all), device=dev) < float(p_bar) * 0.45
+            if neg_sel_m.any():
+                n_targets = neg_idx_all[neg_sel_m].tolist()
+                n_pool = neg_idx_all.tolist()
+                for ni in n_targets:
+                    # Pick a distinct pure-negative donor
+                    di = n_pool[int(torch.randint(0, len(n_pool), (1,)).item())]
+                    if di == ni:
+                        di = n_pool[(n_pool.index(ni) + 1) % len(n_pool)]
+                    donor_img = self._donor_full_canvas(rgb[di], valid[di])
+                    n_ell = 1 if float(torch.rand(1).item()) < 0.65 else 2
+                    patch_m = torch.zeros((1, H_IN, W_IN), device=dev)
+                    # Restrict ellipse center inside target valid region
+                    v = valid[ni, 0] > 0.5
+                    ys = torch.nonzero(v.any(dim=1)).flatten()
+                    xs = torch.nonzero(v.any(dim=0)).flatten()
+                    y_hi = float(ys[-1].item()) if len(ys) else float(H_IN - 1)
+                    x_hi = float(xs[-1].item()) if len(xs) else float(W_IN - 1)
+                    y_lo = float(ys[0].item()) if len(ys) else 0.0
+                    x_lo = float(xs[0].item()) if len(xs) else 0.0
+                    for _ in range(n_ell):
+                        cx = x_lo + float(torch.rand(1).item()) * max(x_hi - x_lo, 1.0)
+                        cy = y_lo + float(torch.rand(1).item()) * max(y_hi - y_lo, 1.0)
+                        rx = 12.0 + float(torch.rand(1).item()) * 44.0
+                        ry = 14.0 + float(torch.rand(1).item()) * 56.0
+                        fspan = 0.30 + float(torch.rand(1).item()) * 0.25
+                        r2 = ((px_x_2d - cx) / rx).square() + ((px_y_2d - cy) / ry).square()
+                        inside = (1.0 - ((r2 - 0.78) / fspan).clamp(0.0, 1.0))
+                        patch_m[0] = torch.maximum(patch_m[0], inside)
+                    alpha_n = (patch_m * valid[ni] * (0.75 + 0.20 * float(torch.rand(1).item()))).clamp(0.0, 1.0)
+                    out[ni] = rgb[ni] * (1.0 - alpha_n) + donor_img * alpha_n
+
+        return out
 
     # ---------------- defocus building blocks ----------------
     @staticmethod
@@ -213,12 +438,17 @@ class GpuCameraAug(nn.Module):
 
     @torch.no_grad()
     def forward(self, rgb, valid, disp, has_depth, p_defocus=0.55, p_global=0.25, p_boost=0.6,
-                p_motion=0.20, p_iso=0.45, p_vlog=0.25, force_iso=None):
+                p_motion=0.20, p_iso=0.45, p_vlog=0.25, force_iso=None, dark_guard=False,
+                p_bar=0.0, boxes_list=None, is_pure_neg=None):
         """rgb [B,3,H,W] in [0,1] (letterboxed), valid [B,1,H,W] content mask, disp [B,1,H,W] in [0,1], has_depth [B].
         force_iso [B] bool (V2.4c low-light close-ups): always take the low-light/ISO branch, with the exposure gain mapped
         onto the darker part [0.12, 0.5] of its range (same random draws; None = V2.2 behaviour).
+        dark_guard (V2.17 / S1R2 DATA-05): protect already-dark inputs (mean luma < 0.35) from double-blackout gain/noise.
+        p_bar (V2.18b): probability of real-batch counterfactual hard-neg / railing overlay + neg-on-neg ellipse symmetry.
         Returns (nv12-roundtripped rgb, per-pixel CoC radius map [B,1,H,W])."""
         B, dev = rgb.shape[0], rgb.device
+        if p_bar > 0.0 and boxes_list is not None:
+            rgb = self._apply_bar_occlusion(rgb, valid, boxes_list, p_bar, is_pure_neg=is_pure_neg)
         lin = rgb.clamp(0.0, 1.0).pow(2.2)
         r_map = torch.zeros_like(valid)
 
@@ -245,6 +475,16 @@ class GpuCameraAug(nn.Module):
             if force_iso is not None:
                 gain = torch.where(force_iso[idx].view(-1, 1, 1, 1), 0.12 + (gain - 0.12) * (0.38 / 1.13), gain)
             sig = torch.empty((len(idx), 1, 1, 1), device=dev).uniform_(0.015, 0.075)
+            if dark_guard:
+                v_sum = valid[idx].sum(dim=(1, 2, 3), keepdim=True).clamp(min=1.0)
+                luma = (rgb[idx] * valid[idx]).sum(dim=(1, 2, 3), keepdim=True) / (3.0 * v_sum)
+                is_dark = luma < 0.35
+                if force_iso is not None:
+                    is_dark = is_dark & (~force_iso[idx].view(-1, 1, 1, 1))
+                # Protect already-dark sources (ExDark/LLVIP/DarkFace/OI-dark): limit darkening to [0.70, 1.15], halve noise
+                safe_gain = 0.70 + (gain - 0.12) * (0.45 / 1.13)
+                gain = torch.where(is_dark, safe_gain, gain)
+                sig = torch.where(is_dark, sig * 0.5, sig)
             sub = (lin[idx] * gain).clamp(0.0, 1.0)
             std = torch.sqrt(sub.clamp(min=1e-4) * (sig ** 2) + (sig * 0.25) ** 2)
             lin[idx] = (sub + torch.randn_like(sub) * std).clamp(0.0, 1.0)

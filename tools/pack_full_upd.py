@@ -124,6 +124,18 @@ def _verify_key_against_template(tpl, key):
             raise SystemExit(f"REFUSED: AES key failed SHA-256 verification on official {name}")
 
 
+def _verify_template_integrity(tpl_bytes, tpl, key=None):
+    """Verify official template UPD integrity (outer CRC32 + structure + all 58 plaintext SHA-256 when key is given)."""
+    if not tpl.crc_ok():
+        raise SystemExit(
+            "REFUSED: official template UPD failed outer CRC32@0x40 check (template file may be corrupted)"
+        )
+    tpl_audit = ppu.check_upd(tpl_bytes, key=key, check_vpmn=False, require_key=(key is not None))
+    if not tpl_audit["ok"]:
+        failed = [f"{name} ({detail})" for name, ok, detail in tpl_audit["checks"] if not ok]
+        raise SystemExit("REFUSED: official template UPD failed full integrity audit: " + "; ".join(failed))
+
+
 def audit_full_upd(
     pkg_bytes,
     tpl,
@@ -131,6 +143,8 @@ def audit_full_upd(
     expected_plaintexts=None,
     key=None,
     allow_same_version=False,
+    require_decrypt=True,
+    require_exact_modified=True,
 ):
     """Strict full-package audit comparing all 58 records against official S5m2XV27.bin."""
     u = upd_format.Upd(pkg_bytes)
@@ -184,16 +198,23 @@ def audit_full_upd(
     crc_ok = (u.crc == calc_crc)
     checks.append(("CRC32@0x40 正确", crc_ok, f"0x{u.crc:08X}"))
 
-    # 6. Span / offsets / alignment
+    # 6. Span / offsets / alignment (including per-record contiguity & 0x200 alignment)
     first_off, payload_sz, count = struct.unpack_from("<III", pkg_bytes, upd_format.FIRSTOFF_OFF)
     exp_first = upd_format._align_up(upd_format.REC_OFF + count * upd_format.REC) - upd_format.HEADER
     sum_sizes = sum(r.size for r in u.records)
+    cur = first_off
+    offsets_ok = True
+    for r in u.records:
+        if r.file_offset != cur or (r.size % upd_format.DATA_ALIGN != 0):
+            offsets_ok = False
+        cur += r.size
     span_ok = (
         count == EXPECTED_FULL_RECORDS
         and first_off == exp_first
         and payload_sz == sum_sizes
         and u.span == first_off + payload_sz
         and len(pkg_bytes) == upd_format.HEADER + u.span
+        and offsets_ok
     )
     checks.append((
         "数据跨度自洽",
@@ -206,6 +227,13 @@ def audit_full_upd(
     actual_modified = []
     meta_errors = []
     rt_errors = []
+    skipped_decrypt = []
+    verified_expected = set()
+    rec_names = {r.name for r in u.records}
+    missing_expected = sorted(expected_set - rec_names)
+    if missing_expected:
+        meta_errors.append(f"expected target slot(s) missing from package: {missing_expected}")
+
     if len(u.records) == len(tpl.records):
         for r, tr in zip(u.records, tpl.records):
             if (r.name, r.file_offset, r.size, r.logical, r.flags, r.iv) != (
@@ -238,22 +266,43 @@ def audit_full_upd(
                         vpmn_details.append((r.name, vr))
                         if not vr["ok"]:
                             rt_errors.append(f"{r.name}: post-decrypt VPMN invalid: {vr['errors']}")
+                    verified_expected.add(r.name)
+                elif r.flags == 3:
+                    skipped_decrypt.append(r.name)
             else:
                 if not (ct_same and sha_same):
                     meta_errors.append(f"UNEXPECTED modification in untouched component {r.name}")
 
-    diff_ok = (
-        not meta_errors
-        and not rt_errors
-        and set(actual_modified).issubset(expected_set)
-    )
+    if skipped_decrypt and require_decrypt:
+        rt_errors.append(
+            f"AES key not provided; cannot verify decrypted SHA-256/VPMN for {skipped_decrypt} "
+            "(pass --key-hex/--key-file/LUMIX_AES_KEY, or --allow-no-key for ciphertext-diff only)"
+        )
+    if expected_plaintexts and key is not None:
+        unverified = sorted(set(expected_plaintexts.keys()) - verified_expected)
+        if unverified:
+            meta_errors.append(f"expected plaintext(s) not verified in output: {unverified}")
+
+    actual_set = set(actual_modified)
+    mod_match_ok = (actual_set == expected_set) if require_exact_modified else actual_set.issubset(expected_set)
+    if not mod_match_ok and not meta_errors:
+        meta_errors.append(f"modified set {sorted(actual_set)} != expected {sorted(expected_set)}")
+
+    diff_ok = (not meta_errors) and (not rt_errors) and mod_match_ok
     diff_note = (
         f"modified={actual_modified or ['(none)']} (expected={sorted(expected_set)}), "
         f"untouched_verbatim={EXPECTED_FULL_RECORDS - len(actual_modified)}/{EXPECTED_FULL_RECORDS}"
     )
+    if skipped_decrypt and not require_decrypt:
+        diff_note += f" | WARN: decrypt & VPMN check SKIPPED (no key) for {skipped_decrypt}"
     if meta_errors or rt_errors:
         diff_note += " | ERRORS: " + "; ".join(meta_errors + rt_errors)
-    checks.append(("58组件白名单差分与解密回环校验", diff_ok, diff_note))
+    diff_label = (
+        "58组件白名单差分与解密回环校验"
+        if not (skipped_decrypt and not require_decrypt)
+        else "58组件白名单差分校验（已跳过解密回环与VPMN）"
+    )
+    checks.append((diff_label, diff_ok, diff_note))
 
     return {
         "ok": all(ok for _, ok, _ in checks),
@@ -279,12 +328,17 @@ def print_full_audit(res):
 
 
 def cmd_build(args):
+    ppu.refuse_same_path(args.out, args.pkg)
     tpl_bytes = Path(args.pkg).read_bytes()
     tpl = upd_format.Upd(tpl_bytes)
     if len(tpl_bytes) != EXPECTED_FULL_SIZE or len(tpl.records) != EXPECTED_FULL_RECORDS:
         raise SystemExit(
             f"REFUSED: template {args.pkg} is not an official 58-rec S5M2X V2.7 / S5M2 V3.7 UPD "
             f"(size={len(tpl_bytes)}, recs={len(tpl.records)})"
+        )
+    if not tpl.crc_ok():
+        raise SystemExit(
+            f"REFUSED: template {args.pkg} failed outer CRC32@0x40 check (official package corrupted?)"
         )
 
     ver = ppu.parse_version(args.version)
@@ -300,9 +354,21 @@ def cmd_build(args):
         raise SystemExit("--nb requires --slot")
     if args.slot and args.slot not in ppu.SAFE_MODEL_SLOTS:
         raise SystemExit(f"REFUSED: slot must be one of {ppu.SAFE_MODEL_SLOTS}, got {args.slot!r}")
+    if args.slot:
+        try:
+            slot_rec = ppu.find_record(tpl, args.slot)
+        except ValueError as exc:
+            raise SystemExit(f"REFUSED: {exc}") from exc
+        if slot_rec.flags != 3 or slot_rec.size != ppu.SLOT_SIZE:
+            raise SystemExit(
+                f"REFUSED: template slot {args.slot} has unexpected layout "
+                f"(flags={slot_rec.flags}, size={slot_rec.size})"
+            )
 
     key = ppu.resolve_key(args.key_hex, args.key_file, required=True)
     _verify_key_against_template(tpl, key)
+    _verify_template_integrity(tpl_bytes, tpl, key=key)
+    print("Template integrity verified: outer CRC32 + all 58 component plaintext SHA-256 OK")
 
     # 1. Build verified eep_fix from user's real F-region TXT dump + policy + version stamp
     eep_rec = ppu.find_record(tpl, "eep_fix")
@@ -312,6 +378,9 @@ def cmd_build(args):
     print(f"eep_fix prepared (policy={args.policy}, stamp={ppu.fmt_version(ver)}): {len(eep_diffs)} byte(s) vs template [{diff_summary}]")
 
     overrides = {"eep_fix": user_eep_pt}
+    expected_changed = []
+    if user_eep_pt != tpl_eep_pt:
+        expected_changed.append("eep_fix")
 
     # 2. Optional custom model slot
     if args.slot:
@@ -335,7 +404,10 @@ def cmd_build(args):
             print(f"  ERROR: {e}")
         if not vr["ok"]:
             raise SystemExit("REFUSED: VPMN pre-check failed")
-        overrides[args.slot] = ppu.pad_nb_to_slot(nb_raw)
+        padded_nb = ppu.pad_nb_to_slot(nb_raw)
+        overrides[args.slot] = padded_nb
+        if padded_nb != tpl.plaintext(slot_rec, key, aes=lumix_aes5):
+            expected_changed.append(args.slot)
 
     # 3. Assemble all 58 records: 56-57 verbatim ciphertext pass-through, 1-2 freshly encrypted
     records = []
@@ -374,14 +446,15 @@ def cmd_build(args):
         expected_plaintexts=overrides,
         key=key,
         allow_same_version=args.allow_same_version,
+        require_decrypt=True,
+        require_exact_modified=(set(expected_changed) == set(overrides.keys())),
     )
     print_full_audit(audit)
     if not audit["ok"]:
         raise SystemExit("AUDIT FAILED: refusing to write output")
 
     out_path = Path(args.out)
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    out_path.write_bytes(out_bytes)
+    ppu.atomic_write_bytes(out_path, out_bytes)
     sha_hex = hashlib.sha256(out_bytes).hexdigest()
     print(f"WROTE full 58-rec UPD -> {out_path} ({len(out_bytes):,} B, sha256={sha_hex})")
 
@@ -389,9 +462,10 @@ def cmd_build(args):
 def cmd_check(args):
     tpl_bytes = Path(args.pkg).read_bytes()
     tpl = upd_format.Upd(tpl_bytes)
+    key = ppu.resolve_key(args.key_hex, args.key_file, required=False)
+    _verify_template_integrity(tpl_bytes, tpl, key=key)
     pkg_bytes = Path(args.upd).read_bytes()
     u = upd_format.Upd(pkg_bytes)
-    key = ppu.resolve_key(args.key_hex, args.key_file, required=False)
 
     modified = [
         r.name
@@ -406,6 +480,8 @@ def cmd_check(args):
         expected_modified=[n for n in modified if n in allowed],
         key=key,
         allow_same_version=True,
+        require_decrypt=(not args.allow_no_key),
+        require_exact_modified=False,
     )
     print_full_audit(audit)
     if unexpected:
@@ -440,6 +516,11 @@ def build_parser():
     pc.add_argument("--pkg", required=True, help="Official template UPD (S5m2XV27.bin or S5m2_V37.bin)")
     pc.add_argument("--key-hex", default=None)
     pc.add_argument("--key-file", default=None)
+    pc.add_argument(
+        "--allow-no-key",
+        action="store_true",
+        help="Allow ciphertext-only diff audit without AES key (skips decrypted SHA-256 & VPMN verification)",
+    )
     pc.set_defaults(func=cmd_check)
 
     return ap

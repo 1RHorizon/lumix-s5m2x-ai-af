@@ -36,6 +36,9 @@ def main():
         fw = f.read()
 
     pkg = upd_format.Upd(fw)
+    if not pkg.crc_ok():
+        print("ERROR: UPD package failed outer CRC32@0x40 check (corrupted package?)", file=sys.stderr)
+        sys.exit(2)
     ok_cnt = 0
     for rec in pkg.records:
         if rec.size == 0:
@@ -51,12 +54,13 @@ def main():
         match = (got_sha == rec.sha256)
         status = "OK" if match else "SHA_MISMATCH"
         out_name = f"{rec.index:02d}_{rec.name}.bin"
+        print(f"[{status}] {out_name:24s} size={rec.size:10d} logical=0x{rec.logical:08X} enc={int(rec.encrypted)}")
+        if not match:
+            print(f"Refusing to write corrupted plaintext for {out_name}", file=sys.stderr)
+            sys.exit(3)
         out_path = os.path.join(args.out_dir, out_name)
         with open(out_path, "wb") as out_f:
             out_f.write(pt)
-        print(f"[{status}] {out_name:24s} size={rec.size:10d} logical=0x{rec.logical:08X} enc={int(rec.encrypted)}")
-        if not match:
-            sys.exit(3)
         ok_cnt += 1
     print(f"Decrypted and SHA-256 verified {ok_cnt} components into {args.out_dir}")
 

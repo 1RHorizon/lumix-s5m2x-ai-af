@@ -54,7 +54,12 @@ def fold_last_shuffles(m):
     def perm_in(conv, inv):
         conv.weight.copy_(conv.weight[:, inv].clone())
 
-    for stage, nxt, lat in ((m.stage2, m.stage3, m.lat2), (m.stage3, m.stage4, m.lat3), (m.stage4, None, m.lat4)):
+    c4_consumer = (
+        m.sppf.cv1
+        if (getattr(m, "use_sppf", False) and getattr(m, "sppf_pos", "c4") == "c4" and hasattr(m, "sppf"))
+        else m.lat4
+    )
+    for stage, nxt, lat in ((m.stage2, m.stage3, m.lat2), (m.stage3, m.stage4, m.lat3), (m.stage4, None, c4_consumer)):
         u, c = stage[-1], stage[-1].oup
         inv = torch.argsort(torch.tensor([(k % 2) * (c // 2) + k // 2 for k in range(c)]))
         no_shuffle(u)
@@ -92,13 +97,45 @@ def calib_batch(a, n):
     return torch.where(pick, x_aug, x_plain).clamp(0, 1)
 
 
+def load_stride_calib(path, default_pivot=-1.7346010553881064):
+    """Load per-stride obj calibration JSON:
+    {"pivot": -1.7346..., "strides": {"8": {"alpha": 1.5, "dc": 0.0}, "16": {...}, "32": {...}}, "cls_bias": [0.0, 0.0]}.
+    """
+    with open(path, "r", encoding="utf-8") as f:
+        cfg = json.load(f)
+    pivot = float(cfg.get("pivot", default_pivot))
+    st_cfg = cfg.get("strides", cfg)
+    out = {}
+    for s in (8, 16, 32):
+        entry = st_cfg.get(str(s), st_cfg.get(f"head{s}", {}))
+        alpha = float(entry.get("alpha", 1.0))
+        dc = float(entry.get("dc", 0.0))
+        if not (0.8 <= alpha <= 2.2):
+            raise ValueError(f"stride {s} alpha={alpha} outside quantization-safe range [0.8, 2.2]")
+        out[s] = (alpha, dc)
+    cb = cfg.get("cls_bias")
+    cls_bias = (float(cb[0]), float(cb[1])) if cb is not None else None
+    return pivot, out, cls_bias
+
+
+def parse_cls_bias(spec):
+    if not spec:
+        return None
+    parts = [float(x.strip()) for x in str(spec).split(",") if x.strip()]
+    if len(parts) != 2:
+        raise ValueError(f"--cls-bias expects 'd_body,d_head', got {spec!r}")
+    return (parts[0], parts[1])
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--ckpt", required=True)
     ap.add_argument("--key", default="model")
     ap.add_argument("--obj-shift", type=float, required=True, help="c* from fw_sim.py for this checkpoint")
-    ap.add_argument("--obj-scale", type=float, default=1.0, help="logit temperature scale alpha on obj_pred (v1.3.0 uses 2.0)")
-    ap.add_argument("--obj-pivot", type=float, default=-1.7346, help="logit pivot for obj_scale (sigmoid(-1.7346)=0.15)")
+    ap.add_argument("--obj-scale", type=float, default=1.0, help="obj-logit temperature scale around --obj-pivot")
+    ap.add_argument("--obj-pivot", type=float, default=-1.7346010553881064, help="pivot used by --obj-scale")
+    ap.add_argument("--stride-calib", default="", help="JSON with per-stride head8/16/32 (alpha, dc) around pivot")
+    ap.add_argument("--cls-bias", "--cls-shift", dest="cls_bias", default="", help="optional 'd_body,d_head' class-logit shifts")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--data-dir", default=os.path.expanduser("~/lumix-acuity/datasets/unified"))
     ap.add_argument("--extra-jsonl", default="eval_extra_v2_2_cached.jsonl")
@@ -110,7 +147,22 @@ def main():
     a = ap.parse_args()
     os.makedirs(os.path.join(a.out_dir, "calib"), exist_ok=True)
 
-    ck = torch.load(a.ckpt, map_location="cpu", weights_only=False)
+    stride_pivot = a.obj_pivot
+    stride_map = {s: (a.obj_scale, 0.0) for s in (8, 16, 32)}
+    cls_bias = (0.0, 0.0)
+    if a.stride_calib:
+        stride_pivot, stride_map, cfg_cb = load_stride_calib(a.stride_calib, default_pivot=a.obj_pivot)
+        if cfg_cb is not None:
+            cls_bias = cfg_cb
+        if a.obj_scale != 1.0:
+            raise SystemExit("Pass either --obj-scale or --stride-calib, not both")
+    elif not (0.8 <= a.obj_scale <= 2.2):
+        raise SystemExit(f"--obj-scale={a.obj_scale} outside quantization-safe range [0.8, 2.2]")
+    cli_cb = parse_cls_bias(a.cls_bias)
+    if cli_cb is not None:
+        cls_bias = cli_cb
+
+    ck = T.load_resume_checkpoint(a.ckpt, "cpu")
     contract = ck.get("contract", T.LEGACY)
     m = S5M2XShuffleYOLOX(num_classes=2, **ck.get("arch", {}))  # V2.7 presets (stock / c96 / depths) from the ckpt
     m.load_state_dict(ck[a.key])
@@ -125,28 +177,37 @@ def main():
             e = float((m(x) - raw).abs().max())
             print(f"CLE over {len(pairs)} conv pairs: max abs diff vs original {e:.2e}", flush=True)
             assert e < 1e-3, e
-        if a.fold_shuffle:
+        if a.fold_shuffle and getattr(m, "backbone", "shuffle") == "shuffle":
             y0 = m(x)
             fold_last_shuffles(m)
             e = float((m(x) - y0).abs().max())
             print(f"fold-shuffle (stage2/3/4 last unit): max abs diff vs unfolded {e:.2e}", flush=True)
             assert e < 1e-4, e
-        if a.obj_scale != 1.0:
-            b_add = (1.0 - a.obj_scale) * a.obj_pivot + a.obj_shift
-            for h in (m.head8, m.head16, m.head32):
-                h.obj_pred.weight.mul_(a.obj_scale)
-                h.obj_pred.bias.mul_(a.obj_scale).add_(b_add)
-            to_firmware(m, float(contract["grid_off"]), 0.0)
+        has_affine = any(alpha_s != 1.0 or dc_s != 0.0 for alpha_s, dc_s in stride_map.values())
+        if has_affine:
+            for s, h in ((8, m.head8), (16, m.head16), (32, m.head32)):
+                alpha_s, dc_s = stride_map[s]
+                b_add = (1.0 - alpha_s) * stride_pivot + dc_s + a.obj_shift
+                h.obj_pred.weight.mul_(alpha_s)
+                h.obj_pred.bias.mul_(alpha_s).add_(b_add)
+            to_firmware(m, float(contract["grid_off"]), 0.0, cls_shift=cls_bias)
         else:
-            to_firmware(m, float(contract["grid_off"]), a.obj_shift)
+            to_firmware(m, float(contract["grid_off"]), a.obj_shift, cls_shift=cls_bias)
         y = m(x)
     gx, gy, _, _, st = T.build_anchors(torch.device("cpu"))
     raw_ref = raw.clone()
-    if a.obj_scale != 1.0:
-        raw_ref[..., 4] = a.obj_scale * (raw_ref[..., 4] - a.obj_pivot) + a.obj_pivot
+    for sl, s in ((slice(0, 1280), 8), (slice(1280, 1600), 16), (slice(1600, 1680), 32)):
+        alpha_s, dc_s = stride_map[s]
+        if alpha_s != 1.0 or dc_s != 0.0:
+            raw_ref[..., sl, 4] = alpha_s * (raw_ref[..., sl, 4] - stride_pivot) + stride_pivot + dc_s
     ref = Firmware(gx, gy, st, grid_add=float(contract["grid_off"])).export(raw_ref, a.obj_shift)
+    if cls_bias[0] != 0.0:
+        ref[..., 5] = torch.sigmoid(raw_ref[..., 5] + cls_bias[0])
+    if cls_bias[1] != 0.0:
+        ref[..., 6] = torch.sigmoid(raw_ref[..., 6] + cls_bias[1])
     err = float((y - ref).abs().max())
-    print(f"contract {contract} | obj shift {a.obj_shift} | folded graph vs fw_sim export: max abs diff {err:.2e}", flush=True)
+    print(f"contract {contract} | obj shift {a.obj_shift} | stride_map {stride_map} | cls_bias {cls_bias} | "
+          f"folded graph vs fw_sim export: max abs diff {err:.2e}", flush=True)
     assert err < (1e-3 if a.cle else 1e-4), err
     print("output range per channel min/max:", [(round(float(y[..., c].min()), 3), round(float(y[..., c].max()), 3)) for c in range(7)])
 
@@ -157,7 +218,8 @@ def main():
     for i in range(len(x)):
         p = os.path.abspath(os.path.join(a.out_dir, "calib", f"calib_{i:04d}.png"))
         rgb = (x[i].permute(1, 2, 0).numpy() * 255.0).round().clip(0, 255).astype(np.uint8)
-        cv2.imwrite(p, cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR))
+        if not cv2.imwrite(p, cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)):
+            raise RuntimeError(f"cv2.imwrite failed for calibration image: {p}")
         lines.append(p)
     open(os.path.join(a.out_dir, "dataset.txt"), "w").write("\n".join(lines) + "\n")
     # reference pairs from the PNG-quantized inputs (what Acuity will read)
@@ -165,8 +227,10 @@ def main():
     with torch.no_grad():
         np.save(os.path.join(a.out_dir, "ref_inputs.npy"), xr.numpy())
         np.save(os.path.join(a.out_dir, "ref_outputs.npy"), m(xr).numpy())
-    json.dump({"ckpt": os.path.abspath(a.ckpt), "key": a.key, "contract": contract, "obj_shift": a.obj_shift, "obj_scale": a.obj_scale, "obj_pivot": a.obj_pivot, "cle": a.cle, "fold_shuffle": a.fold_shuffle, "arch": ck.get("arch", {}),
-               "calib": len(lines), "fold_max_abs_diff": err}, open(os.path.join(a.out_dir, "export_meta.json"), "w"), indent=1)
+    json.dump({"ckpt": os.path.abspath(a.ckpt), "key": a.key, "contract": contract, "obj_shift": a.obj_shift,
+               "obj_scale": a.obj_scale, "obj_pivot": stride_pivot, "stride_calib": {str(k): {"alpha": v[0], "dc": v[1]} for k, v in stride_map.items()},
+               "cls_bias": list(cls_bias), "cle": a.cle, "fold_shuffle": a.fold_shuffle, "arch": ck.get("arch", {}),
+               "calib": len(lines), "fold_max_abs_diff": err, "fw_sim_cross_check_max_abs_diff": err}, open(os.path.join(a.out_dir, "export_meta.json"), "w"), indent=1)
     print(f"wrote {onnx_path} ({os.path.getsize(onnx_path):,} B), {len(lines)} calibration PNGs, dataset.txt, ref_*.npy", flush=True)
 
 

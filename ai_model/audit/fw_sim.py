@@ -1,5 +1,5 @@
 """Firmware-path simulation: what a V2.x checkpoint delivers on the S5M2X through the V2.7 decoder
-(docs/S5M2X-V27-NPU-DECODE-CONTRACT.md), incl. the shared per-tensor UINT8 output.
+(docs/NPU-DECODE-CONTRACT.md), incl. the shared per-tensor UINT8 output.
 
 Export transform on the raw head [B,1680,7] (no retraining): ch0/1 += grid_off from the checkpoint contract (training
 decodes (g+grid_off+dx)*s, firmware (g+dx)*s: legacy V2.1/V2.2 +0.5, V2.3 --fw-contract +0); ch4 = sigmoid(obj + c) (c = export-time obj bias shift, calibrated so HardNeg FP/img ~ 0.10 at the firmware's
@@ -65,6 +65,7 @@ EXLPOSE_SETS = [  # real-camera low light (datasets/build_exlpose.py): test spli
     ("ExLPose-GR3", "exlpose_ocn", "exlpose_ocn_RICOH3", 0, 16, False)]
 FP_TIERS = (0.004, 0.03)  # HardNeg FP/img budgets every package is scored at next to the 0.10 deploy point (the stock 2nd runs at 0.004)
 FOUND_IOA = 0.6  # body "found": IoU >= 0.5, or >= 60 % of the detection inside the GT (the stock body class is a torso box)
+FOUND_MIN_AREA_RATIO = 0.08  # prevent tiny noise boxes (e.g. 12px) inside a large full-body GT from counting as "found"
 
 
 def exlpose_sets(gain=0.0):
@@ -100,16 +101,20 @@ def n_tp(det, gt, thr=0.5):
     return int((match_det(det, gt, thr) >= 0).sum())
 
 
-def match_found(det, gt, m, ioa=FOUND_IOA):
+def match_found(det, gt, m, ioa=FOUND_IOA, min_area_ratio=FOUND_MIN_AREA_RATIO):
     """match_det result m extended to the found rule: a GT without an IoU match takes an unused detection that has >= ioa of
-    its own area inside it (detections in score order). -> det index per GT or -1."""
+    its own area inside it AND area(det)/area(gt) >= min_area_ratio (detections in score order). -> det index per GT or -1."""
     m = m.copy()
     free, todo = np.setdiff1d(np.arange(len(det)), m), np.where(m < 0)[0]
     if len(free) and len(todo):
         d, g = det[free, :4], gt[todo, :4]
         ix = (np.minimum(d[:, None, 2], g[None, :, 2]) - np.maximum(d[:, None, 0], g[None, :, 0])).clip(0)
         iy = (np.minimum(d[:, None, 3], g[None, :, 3]) - np.maximum(d[:, None, 1], g[None, :, 1])).clip(0)
-        ioas = ix * iy / np.maximum((d[:, 2] - d[:, 0]) * (d[:, 3] - d[:, 1]), 1e-6)[:, None]  # [free, todo]
+        area_d = np.maximum((d[:, 2] - d[:, 0]) * (d[:, 3] - d[:, 1]), 1e-6)
+        area_g = np.maximum((g[:, 2] - g[:, 0]) * (g[:, 3] - g[:, 1]), 1e-6)
+        ioas = ix * iy / area_d[:, None]  # [free, todo]
+        if min_area_ratio > 0:
+            ioas = np.where((area_d[:, None] / area_g[None, :]) >= min_area_ratio, ioas, 0.0)
         taken = np.zeros(len(todo), bool)
         for a in range(len(free)):
             row = np.where(taken, 0.0, ioas[a])
@@ -117,6 +122,22 @@ def match_found(det, gt, m, ioa=FOUND_IOA):
             if row[j] >= ioa:
                 taken[j], m[todo[j]] = True, free[a]
     return m
+
+
+def drop_ignored_fp(det, m, ign, ioa_thr=0.5):
+    """Count unmatched detections that do NOT fall inside cls=-1 ignore regions (CrowdHuman/pseudo-label shields)."""
+    if len(det) == 0:
+        return 0
+    matched_idx = set(int(x) for x in m if x >= 0)
+    unmatched = [i for i in range(len(det)) if i not in matched_idx]
+    if not unmatched or ign is None or len(ign) == 0:
+        return len(det)
+    d, ig = det[unmatched, :4], ign[:, :4]
+    ix = (np.minimum(d[:, None, 2], ig[None, :, 2]) - np.maximum(d[:, None, 0], ig[None, :, 0])).clip(0)
+    iy = (np.minimum(d[:, None, 3], ig[None, :, 3]) - np.maximum(d[:, None, 1], ig[None, :, 1])).clip(0)
+    area_d = np.maximum((d[:, 2] - d[:, 0]) * (d[:, 3] - d[:, 1]), 1e-6)
+    in_ign = ((ix * iy / area_d[:, None]).max(axis=1) >= ioa_thr)
+    return len(det) - int(in_ign.sum())
 
 
 def nms_int(b, s, thr):
@@ -206,7 +227,7 @@ def remap_jsonl(src, img_dir):
 
 
 def build_set_gt(imgs_meta, sets=SETS):
-    """{set name: [(image index, GT [G,5] np)]}: class filter, min size, face -> head expansion (filtered once)."""
+    """Filter GT once per set, keeping source images with empty GT for false-positive scoring."""
     set_gt = {}
     for name, _, src, cls, ms, ex in sets:
         items = []
@@ -215,9 +236,7 @@ def build_set_gt(imgs_meta, sets=SETS):
                 continue
             g = gt[gt[:, 4] == cls]
             g = g[np.maximum(g[:, 2] - g[:, 0], g[:, 3] - g[:, 1]) >= ms] if len(g) else g
-            if len(g) == 0:
-                continue
-            if ex:
+            if ex and len(g):
                 g = T.face_to_head_gt(torch.from_numpy(g), rect).numpy()
             items.append((i, g))
         set_gt[name] = items
@@ -290,19 +309,25 @@ class Sim:
                                              / len(self.hncoco_idx), 3)
         levels = set()
         for name, _, _, cls, ms, _ in self.sets:
-            tp = ng = nd = rich = found = 0
+            tp = ng = nd = nd_found = rich = found = 0
             scores = []
             for i, g in self.set_gt[name]:
                 d = get(i)[cls]
                 levels.update(np.round(d[:, 4], 6).tolist())
                 d = d[np.maximum(d[:, 2] - d[:, 0], d[:, 3] - d[:, 1]) >= 0.75 * ms] if len(d) else d
+                raw_gt = self.meta[i][1]
+                ign = raw_gt[raw_gt[:, 4] < 0] if len(raw_gt) else None
                 mi = match_det(d, g)
                 mf = match_found(d, g, mi)
-                tp, ng, nd, rich = tp + int((mi >= 0).sum()), ng + len(g), nd + len(d), rich + (len(g) > 10)
+                tp += int((mi >= 0).sum())
+                ng += len(g)
+                nd += drop_ignored_fp(d, mi, ign)
+                nd_found += drop_ignored_fp(d, mf, ign)
+                rich += (len(g) > 10)
                 found += int((mf >= 0).sum())
                 scores += d[mf[mf >= 0], 4].tolist()
             res[name] = {"R": round(tp / max(ng, 1), 3), "P": round(tp / max(nd, 1), 3), "n_gt": ng, "imgs_gt>10": rich,
-                         "found_R": round(found / max(ng, 1), 3), "found_P": round(found / max(nd, 1), 3),
+                         "found_R": round(found / max(ng, 1), 3), "found_P": round(found / max(nd_found, 1), 3),
                          "score_med": round(float(np.median(scores)), 4) if scores else None}
         res["distinct_score_levels"] = len(levels)
         return res
